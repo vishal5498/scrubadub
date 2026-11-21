@@ -16,6 +16,4 @@ Telephoto, Media3 ExoPlayer. Versions live in gradle/libs.versions.toml.
 - Give complete files, not fragments.
 
 ## Current goal
-MVP: permission prompt, MediaStore paging, swipe card (4 gestures),
-in-memory delete queue with undo, Apply delete button, Room for decisions.
-Full spec: docs/requirements.md
+Steps 2.3 to 2.5: swipe card with 4 gestures, in-memory queues, undo. No Room, no MediaStore writes yet.

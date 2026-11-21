@@ -106,15 +106,11 @@ fun PhotoCleanerScreen(modifier: Modifier = Modifier) {
     }
 
     when (permissionState) {
-        PhotoPermissionState.GRANTED -> PhotoGridScreen(modifier = modifier)
-        PhotoPermissionState.PARTIALLY_GRANTED -> PartialAccessScreen(
-            onGrantMore = { permissionLauncher.launch(permissionsForCurrentVersion()) },
-            modifier = modifier,
-        )
         PhotoPermissionState.DENIED -> DeniedAccessScreen(
             onOpenAppSettings = { openAppSettings(context) },
             modifier = modifier,
         )
+        PhotoPermissionState.GRANTED, PhotoPermissionState.PARTIALLY_GRANTED -> ReviewScreen(modifier = modifier)
     }
 }
 
