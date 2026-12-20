@@ -1,7 +1,7 @@
 # Scrubadub (Android photo cleaner)
 
 Personal app: swipe through photos to keep, delete, favorite, or send to a waiting room.
-Package: com.example.scrubadub. Test device: Pixel 6a.
+Package: com.example.scrubadub. Test device: Samsung Galaxy S25 (SM-S931B), Android 17 / API 37.
 
 ## Stack
 Kotlin, Jetpack Compose, minSdk 30, Room (KSP), Coil 3, Paging 3,

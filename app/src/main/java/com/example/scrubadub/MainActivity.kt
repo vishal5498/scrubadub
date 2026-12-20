@@ -11,14 +11,20 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Button
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -30,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.example.scrubadub.ui.theme.ScrubadubTheme
 
 enum class PhotoPermissionState {
@@ -38,19 +45,20 @@ enum class PhotoPermissionState {
     DENIED,
 }
 
+private fun isGranted(context: Context, permission: String): Boolean =
+    ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+
 private fun resolvePhotoPermissionState(context: Context): PhotoPermissionState {
-    val fullAccessGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-        ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_MEDIA_IMAGES) ==
-            PackageManager.PERMISSION_GRANTED &&
-            ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_MEDIA_VIDEO) ==
-            PackageManager.PERMISSION_GRANTED
+    // READ_MEDIA_IMAGES / READ_MEDIA_VIDEO exist from Android 13 (API 33).
+    val fullAccessGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        isGranted(context, android.Manifest.permission.READ_MEDIA_IMAGES) &&
+            isGranted(context, android.Manifest.permission.READ_MEDIA_VIDEO)
     } else {
-        ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_EXTERNAL_STORAGE) ==
-            PackageManager.PERMISSION_GRANTED
+        isGranted(context, android.Manifest.permission.READ_EXTERNAL_STORAGE)
     }
+    // "Select photos" partial access exists from Android 14 (API 34).
     val userSelectedMediaGranted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
-        ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) ==
-        PackageManager.PERMISSION_GRANTED
+        isGranted(context, android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
     return when {
         fullAccessGranted -> PhotoPermissionState.GRANTED
         userSelectedMediaGranted -> PhotoPermissionState.PARTIALLY_GRANTED
@@ -58,20 +66,23 @@ private fun resolvePhotoPermissionState(context: Context): PhotoPermissionState 
     }
 }
 
-private fun permissionsForCurrentVersion(): Array<String> =
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-        arrayOf(
-            android.Manifest.permission.READ_MEDIA_IMAGES,
-            android.Manifest.permission.READ_MEDIA_VIDEO,
-        )
-    } else {
-        arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE)
-    }
+private fun permissionsForCurrentVersion(): Array<String> = when {
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
+        android.Manifest.permission.READ_MEDIA_IMAGES,
+        android.Manifest.permission.READ_MEDIA_VIDEO,
+        android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+    )
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(
+        android.Manifest.permission.READ_MEDIA_IMAGES,
+        android.Manifest.permission.READ_MEDIA_VIDEO,
+    )
+    else -> arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+}
 
 private fun openAppSettings(context: Context) {
     context.startActivity(
         Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            data = android.net.Uri.fromParts("package", context.packageName, null)
         },
     )
 }
@@ -95,8 +106,14 @@ fun PhotoCleanerScreen(modifier: Modifier = Modifier) {
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
-    ) { results ->
+    ) { _ ->
         permissionState = resolvePhotoPermissionState(context)
+    }
+
+    // Re-check when coming back from app settings or the system photo picker.
+    LifecycleResumeEffect(Unit) {
+        permissionState = resolvePhotoPermissionState(context)
+        onPauseOrDispose { }
     }
 
     LaunchedEffect(Unit) {
@@ -110,33 +127,38 @@ fun PhotoCleanerScreen(modifier: Modifier = Modifier) {
             onOpenAppSettings = { openAppSettings(context) },
             modifier = modifier,
         )
-        PhotoPermissionState.GRANTED, PhotoPermissionState.PARTIALLY_GRANTED -> ReviewScreen(modifier = modifier)
+        PhotoPermissionState.PARTIALLY_GRANTED -> Column(modifier = modifier.fillMaxSize().safeDrawingPadding()) {
+            PartialAccessBanner(
+                onGrantMore = { permissionLauncher.launch(permissionsForCurrentVersion()) },
+            )
+            // The parent's safeDrawingPadding consumes the insets, so ReviewScreen adds none twice.
+            ReviewScreen(modifier = Modifier.weight(1f))
+        }
+        PhotoPermissionState.GRANTED -> ReviewScreen(modifier = modifier)
     }
 }
 
 @Composable
-private fun PartialAccessScreen(
+private fun PartialAccessBanner(
     onGrantMore: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Scaffold(modifier = modifier.fillMaxSize()) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-            contentAlignment = Alignment.Center,
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                Text(
-                    text = "You've granted access to a selection of photos. Grant full access to see all your photos.",
-                )
-                Button(onClick = onGrantMore) {
-                    Text(text = "Grant more")
-                }
+            Text(
+                text = "Only selected photos are shown.",
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onGrantMore) {
+                Text(text = "Allow more")
             }
         }
     }

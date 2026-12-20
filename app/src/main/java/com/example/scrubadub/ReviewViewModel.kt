@@ -4,7 +4,6 @@ import android.app.Application
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import androidx.paging.ExperimentalPagingApi
 import androidx.paging.Pager
 import androidx.paging.PagingConfig
 import androidx.paging.PagingData
@@ -13,14 +12,17 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalPagingApi::class)
 data class UndoEntry(
     val mediaId: Long,
     val decision: Decision,
 )
 
+/**
+ * Review progress is tracked by media id, not by list position: the current card is the first
+ * photo in the paged list whose id is not in [decidedIds]. That way the list can be refreshed
+ * (new permission grant, new photos taken, photos removed elsewhere) without losing our place.
+ */
 class ReviewViewModel(
     application: Application,
 ) : AndroidViewModel(application) {
@@ -32,8 +34,8 @@ class ReviewViewModel(
 
     val pagingFlow: Flow<PagingData<MediaItem>> = pager.flow.cachedIn(viewModelScope)
 
-    private val _currentIndex = MutableStateFlow(0)
-    val currentIndex: StateFlow<Int> = _currentIndex.asStateFlow()
+    private val _decidedIds = MutableStateFlow<Set<Long>>(emptySet())
+    val decidedIds: StateFlow<Set<Long>> = _decidedIds.asStateFlow()
 
     private val _undoStack = MutableStateFlow<List<UndoEntry>>(emptyList())
     val undoStack: StateFlow<List<UndoEntry>> = _undoStack.asStateFlow()
@@ -51,7 +53,9 @@ class ReviewViewModel(
     val waitingRoom: StateFlow<List<MediaItem>> = _waitingRoom.asStateFlow()
 
     fun onCommit(decision: Decision, mediaItem: MediaItem) {
-        Log.d("Swipe", "decide decision=$decision mediaId=${mediaItem.id} newIndex=${_currentIndex.value + 1}")
+        if (mediaItem.id in _decidedIds.value) return
+        Log.d("Swipe", "decide decision=$decision mediaId=${mediaItem.id} decided=${_decidedIds.value.size + 1}")
+        _decidedIds.value = _decidedIds.value + mediaItem.id
         _undoStack.value = _undoStack.value + UndoEntry(mediaId = mediaItem.id, decision = decision)
         when (decision) {
             Decision.KEEP -> _keptCount.value = _keptCount.value + 1
@@ -59,20 +63,19 @@ class ReviewViewModel(
             Decision.FAVORITE -> _pendingFavorites.value = _pendingFavorites.value + mediaItem
             Decision.WAITING_ROOM -> _waitingRoom.value = _waitingRoom.value + mediaItem
         }
-        _currentIndex.value = _currentIndex.value + 1
     }
 
     fun undo(): Boolean {
         val last = _undoStack.value.lastOrNull() ?: return false
-        Log.d("Swipe", "undo decision=${last.decision} newIndex=${_currentIndex.value - 1}")
+        Log.d("Swipe", "undo decision=${last.decision} mediaId=${last.mediaId}")
         _undoStack.value = _undoStack.value.dropLast(1)
+        _decidedIds.value = _decidedIds.value - last.mediaId
         when (last.decision) {
             Decision.KEEP -> _keptCount.value = (_keptCount.value - 1).coerceAtLeast(0)
             Decision.DELETE -> _pendingDeletes.value = _pendingDeletes.value.filter { it.id != last.mediaId }
             Decision.FAVORITE -> _pendingFavorites.value = _pendingFavorites.value.filter { it.id != last.mediaId }
             Decision.WAITING_ROOM -> _waitingRoom.value = _waitingRoom.value.filter { it.id != last.mediaId }
         }
-        _currentIndex.value = _currentIndex.value - 1
         return true
     }
 }

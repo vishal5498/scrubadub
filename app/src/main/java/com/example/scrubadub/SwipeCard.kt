@@ -13,24 +13,24 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import androidx.compose.runtime.rememberCoroutineScope
 import kotlin.math.abs
 
 private const val THRESHOLD_FRACTION = 0.30f
@@ -51,87 +51,81 @@ private fun overlayLabel(decision: Decision): String = when (decision) {
     Decision.WAITING_ROOM -> "WAITING ROOM"
 }
 
+/** Decision implied by a drag offset, or null when there is no dominant direction. */
+private fun decisionFor(offset: Offset): Decision? = when {
+    abs(offset.x) > abs(offset.y) -> if (offset.x > 0f) Decision.KEEP else Decision.DELETE
+    abs(offset.y) > abs(offset.x) -> if (offset.y < 0f) Decision.FAVORITE else Decision.WAITING_ROOM
+    else -> null
+}
+
 @Composable
 fun SwipeCard(
     mediaItem: MediaItem,
     onCommit: (Decision, MediaItem) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val configuration = LocalConfiguration.current
     val scope = rememberCoroutineScope()
 
-    val xOffset = remember { Animatable(0f, 0f) }
-    val yOffset = remember { Animatable(0f, 0f) }
+    val xOffset = remember { Animatable(0f) }
+    val yOffset = remember { Animatable(0f) }
 
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
     var isDragging by remember { mutableStateOf(false) }
 
+    // Set once a swipe passes the threshold. While non-null the card is flying off screen:
+    // new drags are ignored (no double commit) and the overlay stays fully visible.
+    var committedDecision by remember { mutableStateOf<Decision?>(null) }
+
     val view = LocalView.current
-    val screenWidthPx = view.width.toFloat()
-    val screenHeightPx = view.height.toFloat()
+    val screenWidthPx = view.width.toFloat().coerceAtLeast(1f)
+    val screenHeightPx = view.height.toFloat().coerceAtLeast(1f)
     val horizontalThresholdPx = screenWidthPx * THRESHOLD_FRACTION
     val verticalThresholdPx = screenHeightPx * THRESHOLD_FRACTION
 
-    val overlayDecision: Decision? = if (isDragging) {
-        val horizontalDominant = abs(dragOffset.x) >= abs(dragOffset.y)
-        val distance = if (horizontalDominant) abs(dragOffset.x) else abs(dragOffset.y)
-        if (distance > 0f) {
-            if (horizontalDominant) {
-                if (dragOffset.x > 0f) Decision.KEEP else Decision.DELETE
-            } else {
-                if (dragOffset.y < 0f) Decision.FAVORITE else Decision.WAITING_ROOM
-            }
-        } else {
-            null
-        }
-    } else {
-        null
-    }
+    val overlayDecision: Decision? = committedDecision ?: if (isDragging) decisionFor(dragOffset) else null
 
-    val overlayProgress: Float = if (isDragging) {
-        val horizontalDominant = abs(dragOffset.x) >= abs(dragOffset.y)
-        val distance = if (horizontalDominant) abs(dragOffset.x) else abs(dragOffset.y)
-        if (distance > 0f) {
+    val overlayProgress: Float = when {
+        committedDecision != null -> 1f
+        overlayDecision == null -> 0f
+        else -> {
+            val horizontalDominant = abs(dragOffset.x) >= abs(dragOffset.y)
+            val distance = if (horizontalDominant) abs(dragOffset.x) else abs(dragOffset.y)
             val threshold = if (horizontalDominant) horizontalThresholdPx else verticalThresholdPx
             (distance / threshold).coerceIn(0f, 1f)
-        } else {
-            0f
         }
-    } else {
-        0f
     }
-
-    val cardRotation: Float = if (isDragging) -dragOffset.x * (TILT_MAX_DEGREES / screenWidthPx) else 0f
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .graphicsLayer {
-                rotationZ = cardRotation
+                // Tilt follows the card's actual position, so it eases out with the
+                // fling / snap-back animation instead of jumping to 0 on release.
+                rotationZ = -xOffset.value * (TILT_MAX_DEGREES / screenWidthPx)
                 translationX = xOffset.value
                 translationY = yOffset.value
             }
             .pointerInput(mediaItem.id) {
                 detectDragGestures(
                     onDragStart = { _ ->
+                        if (committedDecision != null) return@detectDragGestures
                         dragOffset = Offset.Zero
                         isDragging = true
                     },
                     onDrag = { change, dragAmount ->
-                        dragOffset = dragOffset + dragAmount
+                        if (committedDecision != null || !isDragging) return@detectDragGestures
+                        change.consume()
+                        dragOffset += dragAmount
                         scope.launch {
                             xOffset.snapTo(xOffset.value + dragAmount.x)
                             yOffset.snapTo(yOffset.value + dragAmount.y)
                         }
                     },
                     onDragEnd = {
+                        if (committedDecision != null || !isDragging) return@detectDragGestures
                         isDragging = false
                         val horizontalDominant = abs(dragOffset.x) >= abs(dragOffset.y)
-                        val decision: Decision? = when {
-                            abs(dragOffset.x) > abs(dragOffset.y) -> if (dragOffset.x > 0f) Decision.KEEP else Decision.DELETE
-                            abs(dragOffset.y) > abs(dragOffset.x) -> if (dragOffset.y < 0f) Decision.FAVORITE else Decision.WAITING_ROOM
-                            else -> null
-                        }
+                        val decision = decisionFor(dragOffset)
                         val distance = if (horizontalDominant) abs(dragOffset.x) else abs(dragOffset.y)
                         val threshold = if (horizontalDominant) horizontalThresholdPx else verticalThresholdPx
                         val committed = decision != null && distance >= threshold
@@ -139,32 +133,46 @@ fun SwipeCard(
                             "Swipe",
                             "onDragEnd dominantAxis=${if (horizontalDominant) "HORIZONTAL" else "VERTICAL"} dx=${dragOffset.x} dy=${dragOffset.y} threshold=$threshold decision=$decision committed=$committed",
                         )
-                        if (committed) {
+                        if (committed && decision != null) {
+                            committedDecision = decision
                             val targetX: Float = when (decision) {
                                 Decision.KEEP -> screenWidthPx
                                 Decision.DELETE -> -screenWidthPx
-                                else -> 0f
+                                else -> xOffset.value
                             }
                             val targetY: Float = when (decision) {
                                 Decision.FAVORITE -> -screenHeightPx
                                 Decision.WAITING_ROOM -> screenHeightPx
-                                else -> 0f
+                                else -> yOffset.value
                             }
                             scope.launch {
-                                xOffset.animateTo(targetX, animationSpec = tween(FLING_DURATION_MILLIS))
-                                yOffset.animateTo(targetY, animationSpec = tween(FLING_DURATION_MILLIS))
+                                coroutineScope {
+                                    launch { xOffset.animateTo(targetX, tween(FLING_DURATION_MILLIS)) }
+                                    launch { yOffset.animateTo(targetY, tween(FLING_DURATION_MILLIS)) }
+                                }
+                                // ReviewScreen keys this card by media id, so committing swaps in a
+                                // fresh SwipeCard for the next item; this instance is discarded.
                                 onCommit(decision, mediaItem)
-                                xOffset.snapTo(0f)
-                                yOffset.snapTo(0f)
                             }
                         } else {
                             scope.launch {
-                                xOffset.animateTo(0f, animationSpec = tween(FLING_DURATION_MILLIS))
-                                yOffset.animateTo(0f, animationSpec = tween(FLING_DURATION_MILLIS))
+                                coroutineScope {
+                                    launch { xOffset.animateTo(0f, tween(FLING_DURATION_MILLIS)) }
+                                    launch { yOffset.animateTo(0f, tween(FLING_DURATION_MILLIS)) }
+                                }
                             }
                         }
                     },
-                    onDragCancel = { isDragging = false },
+                    onDragCancel = {
+                        if (committedDecision != null) return@detectDragGestures
+                        isDragging = false
+                        scope.launch {
+                            coroutineScope {
+                                launch { xOffset.animateTo(0f, tween(FLING_DURATION_MILLIS)) }
+                                launch { yOffset.animateTo(0f, tween(FLING_DURATION_MILLIS)) }
+                            }
+                        }
+                    },
                 )
             },
     ) {
@@ -172,7 +180,7 @@ fun SwipeCard(
             model = mediaItem.contentUri,
             contentDescription = mediaItem.displayName,
             contentScale = ContentScale.Fit,
-            modifier = Modifier.fillMaxSize().graphicsLayer { rotationZ = cardRotation },
+            modifier = Modifier.fillMaxSize(),
         )
         overlayDecision?.let { decision ->
             val progress = overlayProgress
