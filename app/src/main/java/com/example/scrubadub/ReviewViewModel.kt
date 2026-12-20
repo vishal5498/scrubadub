@@ -9,9 +9,15 @@ import androidx.paging.PagingConfig
 import androidx.paging.PagingData
 import androidx.paging.cachedIn
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 
 data class UndoEntry(
     val mediaId: Long,
@@ -22,60 +28,64 @@ data class UndoEntry(
  * Review progress is tracked by media id, not by list position: the current card is the first
  * photo in the paged list whose id is not in [decidedIds]. That way the list can be refreshed
  * (new permission grant, new photos taken, photos removed elsewhere) without losing our place.
+ *
+ * Decisions live in Room ([DecisionDao]); every queue below is derived from that table, so they
+ * survive the app being closed.
  */
 class ReviewViewModel(
     application: Application,
 ) : AndroidViewModel(application) {
+
+    private val decisionDao = ScrubadubDatabase.get(application).decisionDao()
+
+    /** null until the first read from Room completes. */
+    private val decisions: StateFlow<List<DecisionEntity>?> = decisionDao.observeAll()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     private val pager = Pager(
         config = PagingConfig(pageSize = MediaPagingSource.PAGE_SIZE),
         pagingSourceFactory = { MediaPagingSource(contentResolver = application.contentResolver) },
     )
 
-    val pagingFlow: Flow<PagingData<MediaItem>> = pager.flow.cachedIn(viewModelScope)
+    // Hold back the photo list until saved decisions are loaded, so already-reviewed photos
+    // never flash up as the current card on startup.
+    val pagingFlow: Flow<PagingData<MediaItem>> = flow {
+        decisions.filterNotNull().first()
+        emitAll(pager.flow)
+    }.cachedIn(viewModelScope)
 
-    private val _decidedIds = MutableStateFlow<Set<Long>>(emptySet())
-    val decidedIds: StateFlow<Set<Long>> = _decidedIds.asStateFlow()
+    private fun <T> derive(transform: (List<DecisionEntity>) -> T): StateFlow<T> =
+        decisions
+            .map { transform(it.orEmpty()) }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, transform(emptyList()))
 
-    private val _undoStack = MutableStateFlow<List<UndoEntry>>(emptyList())
-    val undoStack: StateFlow<List<UndoEntry>> = _undoStack.asStateFlow()
+    val decidedIds: StateFlow<Set<Long>> = derive { list -> list.mapTo(HashSet()) { it.mediaId } }
 
-    private val _keptCount = MutableStateFlow(0)
-    val keptCount: StateFlow<Int> = _keptCount.asStateFlow()
+    val undoStack: StateFlow<List<UndoEntry>> = derive { list -> list.map { UndoEntry(it.mediaId, it.decision) } }
 
-    private val _pendingDeletes = MutableStateFlow<List<MediaItem>>(emptyList())
-    val pendingDeletes: StateFlow<List<MediaItem>> = _pendingDeletes.asStateFlow()
+    val keptCount: StateFlow<Int> = derive { list -> list.count { it.decision == Decision.KEEP } }
 
-    private val _pendingFavorites = MutableStateFlow<List<MediaItem>>(emptyList())
-    val pendingFavorites: StateFlow<List<MediaItem>> = _pendingFavorites.asStateFlow()
+    val pendingDeletes: StateFlow<List<MediaItem>> = derive { it.itemsFor(Decision.DELETE) }
 
-    private val _waitingRoom = MutableStateFlow<List<MediaItem>>(emptyList())
-    val waitingRoom: StateFlow<List<MediaItem>> = _waitingRoom.asStateFlow()
+    val pendingFavorites: StateFlow<List<MediaItem>> = derive { it.itemsFor(Decision.FAVORITE) }
+
+    val waitingRoom: StateFlow<List<MediaItem>> = derive { it.itemsFor(Decision.WAITING_ROOM) }
 
     fun onCommit(decision: Decision, mediaItem: MediaItem) {
-        if (mediaItem.id in _decidedIds.value) return
-        Log.d("Swipe", "decide decision=$decision mediaId=${mediaItem.id} decided=${_decidedIds.value.size + 1}")
-        _decidedIds.value = _decidedIds.value + mediaItem.id
-        _undoStack.value = _undoStack.value + UndoEntry(mediaId = mediaItem.id, decision = decision)
-        when (decision) {
-            Decision.KEEP -> _keptCount.value = _keptCount.value + 1
-            Decision.DELETE -> _pendingDeletes.value = _pendingDeletes.value + mediaItem
-            Decision.FAVORITE -> _pendingFavorites.value = _pendingFavorites.value + mediaItem
-            Decision.WAITING_ROOM -> _waitingRoom.value = _waitingRoom.value + mediaItem
+        if (mediaItem.id in decidedIds.value) return
+        Log.d("Swipe", "decide decision=$decision mediaId=${mediaItem.id}")
+        viewModelScope.launch {
+            decisionDao.upsert(DecisionEntity.from(mediaItem, decision, decidedAt = System.currentTimeMillis()))
         }
     }
 
-    fun undo(): Boolean {
-        val last = _undoStack.value.lastOrNull() ?: return false
-        Log.d("Swipe", "undo decision=${last.decision} mediaId=${last.mediaId}")
-        _undoStack.value = _undoStack.value.dropLast(1)
-        _decidedIds.value = _decidedIds.value - last.mediaId
-        when (last.decision) {
-            Decision.KEEP -> _keptCount.value = (_keptCount.value - 1).coerceAtLeast(0)
-            Decision.DELETE -> _pendingDeletes.value = _pendingDeletes.value.filter { it.id != last.mediaId }
-            Decision.FAVORITE -> _pendingFavorites.value = _pendingFavorites.value.filter { it.id != last.mediaId }
-            Decision.WAITING_ROOM -> _waitingRoom.value = _waitingRoom.value.filter { it.id != last.mediaId }
+    fun undo() {
+        viewModelScope.launch {
+            val undone = decisionDao.popLatest()
+            Log.d("Swipe", "undo decision=${undone?.decision} mediaId=${undone?.mediaId}")
         }
-        return true
     }
 }
+
+private fun List<DecisionEntity>.itemsFor(decision: Decision): List<MediaItem> =
+    filter { it.decision == decision }.map { it.toMediaItem() }

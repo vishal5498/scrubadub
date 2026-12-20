@@ -16,4 +16,4 @@ Telephoto, Media3 ExoPlayer. Versions live in gradle/libs.versions.toml.
 - Give complete files, not fragments.
 
 ## Current goal
-Steps 2.3 to 2.5: swipe card with 4 gestures, in-memory queues, undo. No Room, no MediaStore writes yet.
+Persist decisions in Room (ScrubadubDatabase: one row per swipe, undo = delete newest row). Steps 2.3 to 2.5 done. No MediaStore writes yet.
