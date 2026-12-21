@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Button
 import androidx.compose.material3.Scaffold
@@ -37,6 +36,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.scrubadub.ui.theme.ScrubadubTheme
 
 enum class PhotoPermissionState {
@@ -127,14 +132,74 @@ fun PhotoCleanerScreen(modifier: Modifier = Modifier) {
             onOpenAppSettings = { openAppSettings(context) },
             modifier = modifier,
         )
-        PhotoPermissionState.PARTIALLY_GRANTED -> Column(modifier = modifier.fillMaxSize().safeDrawingPadding()) {
-            PartialAccessBanner(
-                onGrantMore = { permissionLauncher.launch(permissionsForCurrentVersion()) },
-            )
-            // The parent's safeDrawingPadding consumes the insets, so ReviewScreen adds none twice.
-            ReviewScreen(modifier = Modifier.weight(1f))
+        PhotoPermissionState.PARTIALLY_GRANTED, PhotoPermissionState.GRANTED -> MainScaffold(
+            showPartialAccessBanner = permissionState == PhotoPermissionState.PARTIALLY_GRANTED,
+            onGrantMore = { permissionLauncher.launch(permissionsForCurrentVersion()) },
+            modifier = modifier,
+        )
+    }
+}
+
+private enum class AppTab(val label: String) {
+    REVIEW("Review"),
+    DELETE("Delete"),
+    FAVORITES("Favorites"),
+}
+
+@Composable
+private fun MainScaffold(
+    showPartialAccessBanner: Boolean,
+    onGrantMore: () -> Unit,
+    modifier: Modifier = Modifier,
+    viewModel: ReviewViewModel = viewModel(),
+) {
+    var selectedTab by rememberSaveable { mutableStateOf(AppTab.REVIEW) }
+    val pendingDeletes by viewModel.pendingDeletes.collectAsState()
+    val trashedItems by viewModel.trashedItems.collectAsState()
+    val favorites by viewModel.favorites.collectAsState()
+
+    // Pick up trash / favorite changes made in other apps, and Android's 30-day trash expiry.
+    LifecycleResumeEffect(viewModel) {
+        viewModel.reconcile()
+        onPauseOrDispose { }
+    }
+
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        bottomBar = {
+            NavigationBar {
+                AppTab.entries.forEach { tab ->
+                    // No icon library in the project: the "icon" slot shows a count instead.
+                    val badge = when (tab) {
+                        AppTab.REVIEW -> "↔"
+                        AppTab.DELETE -> (pendingDeletes.size + trashedItems.size).toString()
+                        AppTab.FAVORITES -> favorites.size.toString()
+                    }
+                    NavigationBarItem(
+                        selected = selectedTab == tab,
+                        onClick = { selectedTab = tab },
+                        icon = { Text(text = badge, style = MaterialTheme.typography.titleMedium) },
+                        label = { Text(text = tab.label) },
+                    )
+                }
+            }
+        },
+    ) { innerPadding ->
+        // consumeWindowInsets stops the screens' own safeDrawingPadding from adding the insets again.
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .consumeWindowInsets(innerPadding),
+        ) {
+            if (showPartialAccessBanner) PartialAccessBanner(onGrantMore = onGrantMore)
+            val screenModifier = Modifier.weight(1f)
+            when (selectedTab) {
+                AppTab.REVIEW -> ReviewScreen(modifier = screenModifier, viewModel = viewModel)
+                AppTab.DELETE -> DeleteScreen(modifier = screenModifier, viewModel = viewModel)
+                AppTab.FAVORITES -> FavoritesScreen(modifier = screenModifier, viewModel = viewModel)
+            }
         }
-        PhotoPermissionState.GRANTED -> ReviewScreen(modifier = modifier)
     }
 }
 

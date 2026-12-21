@@ -33,7 +33,7 @@ fun ReviewScreen(
     val undoStack by viewModel.undoStack.collectAsState()
     val keptCount by viewModel.keptCount.collectAsState()
     val pendingDeletes by viewModel.pendingDeletes.collectAsState()
-    val pendingFavorites by viewModel.pendingFavorites.collectAsState()
+    val favorites by viewModel.favorites.collectAsState()
     val waitingRoom by viewModel.waitingRoom.collectAsState()
 
     val lazyPagingItems: LazyPagingItems<MediaItem> = viewModel.pagingFlow.collectAsLazyPagingItems()
@@ -102,7 +102,7 @@ fun ReviewScreen(
         }
 
         Text(
-            text = "Kept $keptCount | Delete ${pendingDeletes.size} | Fav ${pendingFavorites.size} | Waiting ${waitingRoom.size}",
+            text = "Kept $keptCount | Delete ${pendingDeletes.size} | Fav ${favorites.size} | Waiting ${waitingRoom.size}",
             modifier = Modifier.padding(top = 8.dp, bottom = 8.dp),
         )
 

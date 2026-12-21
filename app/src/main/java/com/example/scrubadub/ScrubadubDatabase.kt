@@ -13,11 +13,19 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
+import androidx.room.migration.Migration
+import androidx.sqlite.SQLiteConnection
+import androidx.sqlite.execSQL
 import kotlinx.coroutines.flow.Flow
 
 /**
  * One row per photo the user has swiped. The row order (by [decidedAt]) is the undo order.
  * Photo details are copied in so the queues can be rebuilt without querying MediaStore.
+ *
+ * [appliedAt] is set once the decision has been carried out in MediaStore:
+ * - DELETE: the photo is in the system trash (MediaStore IS_TRASHED = 1).
+ * - FAVORITE: Android's favorite flag is set (MediaStore IS_FAVORITE = 1).
+ * Applied rows are no longer undoable; they are managed from the Delete / Favorites screens.
  */
 @Entity(tableName = "decisions")
 data class DecisionEntity(
@@ -27,6 +35,7 @@ data class DecisionEntity(
     val displayName: String,
     val dateTaken: Long,
     val size: Long,
+    val appliedAt: Long? = null,
 ) {
     fun toMediaItem(): MediaItem = MediaItem(
         id = mediaId,
@@ -55,25 +64,46 @@ interface DecisionDao {
     @Query("SELECT * FROM decisions ORDER BY decidedAt ASC, rowid ASC")
     fun observeAll(): Flow<List<DecisionEntity>>
 
+    @Query("SELECT * FROM decisions WHERE decision IN (:decisions)")
+    suspend fun getByDecisions(decisions: List<Decision>): List<DecisionEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: DecisionEntity)
 
-    @Query("SELECT * FROM decisions ORDER BY decidedAt DESC, rowid DESC LIMIT 1")
-    suspend fun latest(): DecisionEntity?
+    @Query("SELECT * FROM decisions WHERE appliedAt IS NULL ORDER BY decidedAt DESC, rowid DESC LIMIT 1")
+    suspend fun latestUnapplied(): DecisionEntity?
 
     @Query("DELETE FROM decisions WHERE mediaId = :mediaId")
     suspend fun delete(mediaId: Long)
 
-    /** Removes and returns the most recent decision (undo). Atomic, so rapid undo taps can't pop the same row twice. */
+    @Query("DELETE FROM decisions WHERE mediaId IN (:mediaIds)")
+    suspend fun deleteAll(mediaIds: List<Long>)
+
+    @Query("UPDATE decisions SET appliedAt = :appliedAt WHERE mediaId IN (:mediaIds)")
+    suspend fun setApplied(mediaIds: List<Long>, appliedAt: Long?)
+
+    @Query("UPDATE decisions SET decision = :decision, appliedAt = NULL WHERE mediaId IN (:mediaIds)")
+    suspend fun setDecision(mediaIds: List<Long>, decision: Decision)
+
+    /**
+     * Removes and returns the most recent decision that hasn't been carried out in MediaStore yet
+     * (undo). Atomic, so rapid undo taps can't pop the same row twice.
+     */
     @Transaction
-    suspend fun popLatest(): DecisionEntity? {
-        val latest = latest() ?: return null
+    suspend fun popLatestUnapplied(): DecisionEntity? {
+        val latest = latestUnapplied() ?: return null
         delete(latest.mediaId)
         return latest
     }
 }
 
-@Database(entities = [DecisionEntity::class], version = 1, exportSchema = false)
+private val MIGRATION_1_2 = object : Migration(1, 2) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("ALTER TABLE decisions ADD COLUMN appliedAt INTEGER")
+    }
+}
+
+@Database(entities = [DecisionEntity::class], version = 2, exportSchema = false)
 abstract class ScrubadubDatabase : RoomDatabase() {
 
     abstract fun decisionDao(): DecisionDao
@@ -88,7 +118,10 @@ abstract class ScrubadubDatabase : RoomDatabase() {
                     context.applicationContext,
                     ScrubadubDatabase::class.java,
                     "scrubadub.db",
-                ).build().also { instance = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .build()
+                    .also { instance = it }
             }
     }
 }
