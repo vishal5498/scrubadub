@@ -81,7 +81,7 @@ fun DeleteScreen(
         RetroSegmented(
             options = listOf(
                 "Pending ${formatCount(pendingDeletes.size)}",
-                "Trash ${formatCount(trashedItems.size)}",
+                "Bin ${formatCount(trashedItems.size)}",
             ),
             selectedIndex = selectedTab,
             onSelect = { selectedTab = it },
@@ -107,9 +107,9 @@ fun DeleteScreen(
             val target = selected.ifEmpty { pendingDeletes }.take(ReviewViewModel.MAX_BATCH)
             MutedText(
                 text = if (selected.isEmpty()) {
-                    "All ${formatCount(target.size)} · ${formatBytes(target.sumOf { it.size })} will move to trash"
+                    "All ${formatCount(target.size)} · ${formatBytes(target.sumOf { it.size })} will move to the bin"
                 } else {
-                    "${formatCount(selected.size)} selected · ${formatBytes(target.sumOf { it.size })} will move to trash"
+                    "${formatCount(selected.size)} selected · ${formatBytes(target.sumOf { it.size })} will move to the bin"
                 },
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
@@ -150,14 +150,14 @@ fun DeleteScreen(
         } else {
             if (trashedItems.isEmpty()) {
                 RetroEmptyMessage(
-                    text = "Trash is empty.\nPhotos you move to trash from Scrubadub show up here.",
+                    text = "The bin is empty.\nPhotos and videos you move to the bin from Scrubadub show up here.",
                     modifier = Modifier.weight(1f),
                 )
                 return@RetroScreen
             }
             val now = System.currentTimeMillis()
             val expiries = trashedItems.associate { it.mediaItem.id to it.expiresAtMillis }
-            MutedText("Android deletes trashed photos for good after about 30 days. Select photos to restore them.")
+            MutedText("Android deletes items in the bin for good after about 30 days. Select some to restore them.")
             RetroPhotoGrid(
                 items = trashedItems.map { it.mediaItem },
                 selection = trashSelection,

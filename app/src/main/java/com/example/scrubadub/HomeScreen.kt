@@ -6,6 +6,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
@@ -90,10 +92,10 @@ fun HomeScreen(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             HomeBox(Decision.FAVORITE, "Favorites", onClick = onOpenFavorites, modifier = Modifier.weight(1f)) {
-                BoxNumber(stats.favorites)
+                BoxCount(stats.favorites, stats.favoritesBytes)
             }
             HomeBox(Decision.KEEP, "Kept", onClick = onOpenKept, modifier = Modifier.weight(1f)) {
-                BoxNumber(stats.kept)
+                BoxCount(stats.kept, stats.keptBytes)
             }
         }
         Row(
@@ -101,7 +103,7 @@ fun HomeScreen(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             HomeBox(Decision.DELETE, "Delete", onClick = onOpenDelete, modifier = Modifier.weight(1f)) {
-                BoxNumber(stats.deleted)
+                BoxCount(stats.deleted, stats.spaceClearedBytes)
                 MutedText("deleted · ${formatCount(stats.pendingDeletes)} pending")
                 if (stats.pendingDeletes > 0) {
                     RetroButton(
@@ -118,7 +120,7 @@ fun HomeScreen(
                 }
             }
             HomeBox(Decision.WAITING_ROOM, "Waiting room", onClick = onOpenWaitingRoom, modifier = Modifier.weight(1f)) {
-                BoxNumber(stats.waitingRoom)
+                BoxCount(stats.waitingRoom, stats.waitingRoomBytes)
                 MutedText("to review")
             }
         }
@@ -160,7 +162,29 @@ private fun HomeBox(
     }
 }
 
+/**
+ * A box's count with its total size beside it in the small pixel font, sharing a baseline.
+ * If both don't fit on one line (a long count), the size wraps underneath.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun BoxNumber(value: Int) {
-    Text(text = formatCount(value), style = RetroType.Number, maxLines = 1)
+private fun BoxCount(value: Int, bytes: Long) {
+    FlowRow(
+        modifier = Modifier.padding(bottom = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = formatCount(value),
+            style = RetroType.Number,
+            maxLines = 1,
+            modifier = Modifier.alignByBaseline(),
+        )
+        Text(
+            text = formatBytes(bytes),
+            style = RetroType.Small,
+            maxLines = 1,
+            modifier = Modifier.alignByBaseline(),
+        )
+    }
 }

@@ -111,7 +111,7 @@ private fun WaitingRoomGrid(
             )
             MutedText(
                 if (selected.isEmpty()) "Tap photos to select them."
-                else "${formatBytes(selected.sumOf { it.size })} will move to trash.",
+                else "${formatBytes(selected.sumOf { it.size })} will move to the bin.",
             )
         } else {
             RetroHeader(

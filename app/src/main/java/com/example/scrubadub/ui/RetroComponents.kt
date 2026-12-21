@@ -1,6 +1,7 @@
 package com.example.scrubadub.ui
 
 import android.graphics.Bitmap
+import android.provider.MediaStore
 import android.util.Size
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -508,7 +509,7 @@ fun RetroPhotoTile(
             ),
     ) {
         MediaThumbnail(mediaItem = mediaItem, modifier = Modifier.fillMaxSize())
-        if (mediaItem.isVideo) VideoBadge(mediaItem.durationMs, Modifier.align(Alignment.BottomStart).padding(6.dp))
+        if (mediaItem.isVideo) VideoBadge(mediaItem, Modifier.align(Alignment.BottomStart).padding(6.dp))
         Box(Modifier.matchParentSize().border(if (selected) 5.dp else RetroBorder, colors.outline))
         if (selected) {
             Box(
@@ -578,6 +579,25 @@ fun VideoBadge(durationMs: Long, modifier: Modifier = Modifier) {
             .background(Color(0xCC000000))
             .padding(horizontal = 6.dp, vertical = 4.dp),
     )
+}
+
+/**
+ * [VideoBadge] for a video whose length may be unknown: items rebuilt from saved decisions don't
+ * carry it, so it's read from MediaStore when the tile is drawn.
+ */
+@Composable
+fun VideoBadge(mediaItem: MediaItem, modifier: Modifier = Modifier) {
+    val resolver = LocalContext.current.contentResolver
+    val durationMs by produceState(initialValue = mediaItem.durationMs, mediaItem.contentUri) {
+        if (value > 0) return@produceState
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                resolver.query(mediaItem.contentUri, arrayOf(MediaStore.MediaColumns.DURATION), null, null)
+                    ?.use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else 0L }
+            }.getOrNull() ?: 0L
+        }
+    }
+    VideoBadge(durationMs = durationMs, modifier = modifier)
 }
 
 /** A themed box for content placed over a photo area (empty / loading states). */

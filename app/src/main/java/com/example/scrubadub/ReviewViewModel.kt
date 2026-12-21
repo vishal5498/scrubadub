@@ -78,6 +78,10 @@ data class HomeStats(
     val pendingDeletes: Int,
     val waitingRoom: Int,
     val progress: ReviewProgress,
+    /** Total size per box; deleted bytes are [spaceClearedBytes]. */
+    val favoritesBytes: Long = 0,
+    val keptBytes: Long = 0,
+    val waitingRoomBytes: Long = 0,
 )
 
 data class SummaryGroup(
@@ -351,6 +355,9 @@ class ReviewViewModel(
             pendingDeletes = rows.count { it.decision == Decision.DELETE && it.appliedAt == null },
             waitingRoom = rows.count { it.decision == Decision.WAITING_ROOM },
             progress = progress,
+            favoritesBytes = rows.filter { it.decision == Decision.FAVORITE }.sumOf { it.size },
+            keptBytes = rows.filter { it.decision == Decision.KEEP }.sumOf { it.size },
+            waitingRoomBytes = rows.filter { it.decision == Decision.WAITING_ROOM }.sumOf { it.size },
         )
     }.stateIn(
         viewModelScope,

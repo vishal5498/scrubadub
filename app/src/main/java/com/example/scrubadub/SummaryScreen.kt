@@ -52,14 +52,14 @@ fun SummaryScreen(
             Text(text = "SESSION SUMMARY", style = RetroType.Heading)
             val reviewed = summary?.reviewed ?: 0
             MutedText(
-                text = if (reviewed == 1) "You reviewed 1 photo" else "You reviewed ${formatCount(reviewed)} photos",
+                text = if (reviewed == 1) "You reviewed 1 item" else "You reviewed ${formatCount(reviewed)} items",
                 modifier = Modifier.padding(top = 8.dp),
             )
         }
 
         summary?.let { SummaryTable(it) }
 
-        MutedText("Queued deletes are not trashed yet. Apply them from the Delete screen.")
+        MutedText("Queued deletes are not in the bin yet. Apply them from the Delete screen.")
         if (unflaggedFavorites > 0) {
             // The favorites confirmation was cancelled (or failed): they stay queued (R3.12).
             MutedText("$unflaggedFavorites favorites are still queued. They'll be marked at your next Done.")
