@@ -193,6 +193,7 @@ private enum class Screen {
     WAITING_ROOM,
     DELETE,
     FAVORITES,
+    KEPT,
 }
 
 /**
@@ -224,6 +225,7 @@ private fun AppNavigation(
             themeChoice = themeChoice,
             onStartCleaning = { push(Screen.START_CLEANING) },
             onOpenFavorites = { push(Screen.FAVORITES) },
+            onOpenKept = { push(Screen.KEPT) },
             onOpenDelete = { push(Screen.DELETE) },
             onOpenWaitingRoom = { push(Screen.WAITING_ROOM) },
             modifier = modifier,
@@ -254,6 +256,7 @@ private fun AppNavigation(
         Screen.WAITING_ROOM -> WaitingRoomScreen(onBack = pop, modifier = modifier, viewModel = viewModel)
         Screen.DELETE -> DeleteScreen(onBack = pop, modifier = modifier, viewModel = viewModel)
         Screen.FAVORITES -> FavoritesScreen(onBack = pop, modifier = modifier, viewModel = viewModel)
+        Screen.KEPT -> KeptScreen(onBack = pop, modifier = modifier, viewModel = viewModel)
     }
 }
 

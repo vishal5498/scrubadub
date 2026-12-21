@@ -252,6 +252,13 @@ class ReviewViewModel(
             .map { FavoriteItem(it.toMediaItem(), flaggedInAndroid = it.appliedAt != null) }
     }
 
+    /** Kept, most recently decided first (R6.6). Includes photos restored from the trash. */
+    val kept: StateFlow<List<MediaItem>> = derive { list ->
+        list.filter { it.decision == Decision.KEEP }
+            .sortedByDescending { it.decidedAt }
+            .map { it.toMediaItem() }
+    }
+
     /** Waiting room, oldest first (the order they were sent there). */
     val waitingRoom: StateFlow<List<MediaItem>> = derive { list ->
         list.filter { it.decision == Decision.WAITING_ROOM }.map { it.toMediaItem() }

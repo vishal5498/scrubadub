@@ -47,6 +47,7 @@ fun HomeScreen(
     themeChoice: ThemeChoice,
     onStartCleaning: () -> Unit,
     onOpenFavorites: () -> Unit,
+    onOpenKept: () -> Unit,
     onOpenDelete: () -> Unit,
     onOpenWaitingRoom: () -> Unit,
     modifier: Modifier = Modifier,
@@ -91,8 +92,7 @@ fun HomeScreen(
             HomeBox(Decision.FAVORITE, "Favorites", onClick = onOpenFavorites, modifier = Modifier.weight(1f)) {
                 BoxNumber(stats.favorites)
             }
-            // Kept grid is P2 (R6.6), so this box doesn't open anything yet.
-            HomeBox(Decision.KEEP, "Kept", onClick = null, modifier = Modifier.weight(1f)) {
+            HomeBox(Decision.KEEP, "Kept", onClick = onOpenKept, modifier = Modifier.weight(1f)) {
                 BoxNumber(stats.kept)
             }
         }
