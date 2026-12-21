@@ -496,7 +496,7 @@ class ReviewViewModel(
             MediaStore.MediaColumns.BUCKET_ID,
             MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
             MediaStore.MediaColumns.DATE_TAKEN,
-            MediaStore.MediaColumns.DATE_ADDED,
+            MediaStore.MediaColumns.DATE_MODIFIED,
             MediaStore.Files.FileColumns.MEDIA_TYPE,
         )
         val queryArgs = Bundle().apply {
@@ -508,7 +508,7 @@ class ReviewViewModel(
                 val bucketIdColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.BUCKET_ID)
                 val bucketNameColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
                 val takenColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_TAKEN)
-                val addedColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
+                val modifiedColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
                 val typeColumn = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MEDIA_TYPE)
                 ArrayList<LibraryItem>(cursor.count).apply {
                     while (cursor.moveToNext()) {
@@ -519,8 +519,8 @@ class ReviewViewModel(
                                 bucketId = cursor.getString(bucketIdColumn),
                                 bucketName = cursor.getString(bucketNameColumn),
                                 isVideo = LibraryQuery.isVideo(cursor.getInt(typeColumn)),
-                                // Same fallback as ReviewSelection.Month's SQL: DATE_ADDED is in seconds.
-                                dateMillis = if (taken > 0) taken else cursor.getLong(addedColumn) * 1000,
+                                // Same rule as ReviewSelection.Month's SQL.
+                                dateMillis = LibraryQuery.dateMillis(taken, cursor.getLong(modifiedColumn)),
                             ),
                         )
                     }

@@ -11,7 +11,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * What the review screen covers (R6.9 to R6.12): one album or one month, newest first within it.
- * A photo's month is from DATE_TAKEN, or DATE_ADDED when the photo has no date taken.
+ * An item's date is [LibraryQuery.DATE_SQL]: date taken, else date modified.
  */
 sealed interface ReviewSelection {
     /** Shown in the review header and the Start cleaning list. */
@@ -36,17 +36,9 @@ sealed interface ReviewSelection {
 
     /** [startMillis] inclusive, [endMillis] exclusive, local time. */
     data class Month(val startMillis: Long, val endMillis: Long, override val label: String) : ReviewSelection {
-        override fun sqlSelection(): Pair<String, Array<String>> {
-            val taken = MediaStore.MediaColumns.DATE_TAKEN
-            val added = MediaStore.MediaColumns.DATE_ADDED // seconds
-            return "(($taken >= ? AND $taken < ?) OR (($taken IS NULL OR $taken = 0) AND $added >= ? AND $added < ?))" to
-                arrayOf(
-                    startMillis.toString(),
-                    endMillis.toString(),
-                    (startMillis / 1000).toString(),
-                    (endMillis / 1000).toString(),
-                )
-        }
+        override fun sqlSelection(): Pair<String, Array<String>> =
+            "${LibraryQuery.DATE_SQL} >= ? AND ${LibraryQuery.DATE_SQL} < ?" to
+                arrayOf(startMillis.toString(), endMillis.toString())
 
         override fun matches(item: LibraryItem) = item.dateMillis in startMillis until endMillis
 
@@ -84,6 +76,18 @@ object LibraryQuery {
             " AND ${MediaStore.MediaColumns.IS_TRASHED} = 0"
 
     fun isVideo(mediaType: Int) = mediaType == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
+
+    /**
+     * An item's date in millis: DATE_TAKEN, else DATE_MODIFIED (seconds). Apps like WhatsApp strip
+     * the date taken, and DATE_ADDED is when the file reached this phone (a phone transfer puts the
+     * whole library in one month); DATE_MODIFIED keeps the original date, as Samsung Gallery shows.
+     */
+    val DATE_SQL =
+        "(CASE WHEN ${MediaStore.MediaColumns.DATE_TAKEN} > 0 THEN ${MediaStore.MediaColumns.DATE_TAKEN}" +
+            " ELSE ${MediaStore.MediaColumns.DATE_MODIFIED} * 1000 END)"
+
+    /** Same rule as [DATE_SQL], for a row already read. */
+    fun dateMillis(taken: Long, modifiedSeconds: Long): Long = if (taken > 0) taken else modifiedSeconds * 1000
 }
 
 /** One photo or video in the library index used for the Start cleaning counts and progress. */
@@ -92,7 +96,7 @@ data class LibraryItem(
     val bucketId: String?,
     val bucketName: String?,
     val isVideo: Boolean,
-    /** DATE_TAKEN, or DATE_ADDED when there is no date taken. Millis. */
+    /** [LibraryQuery.dateMillis]: date taken, else date modified. Millis. */
     val dateMillis: Long,
 )
 
@@ -114,6 +118,7 @@ class MediaPagingSource(
             MediaStore.MediaColumns._ID,
             MediaStore.MediaColumns.DISPLAY_NAME,
             MediaStore.MediaColumns.DATE_TAKEN,
+            MediaStore.MediaColumns.DATE_MODIFIED,
             MediaStore.MediaColumns.SIZE,
             MediaStore.Files.FileColumns.MEDIA_TYPE,
             MediaStore.MediaColumns.DURATION,
@@ -129,7 +134,7 @@ class MediaPagingSource(
         val queryArgs = Bundle().apply {
             putString(ContentResolver.QUERY_ARG_SQL_SELECTION, where)
             if (whereArgs.isNotEmpty()) putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, whereArgs)
-            putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, "${MediaStore.MediaColumns.DATE_TAKEN} DESC")
+            putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, "${LibraryQuery.DATE_SQL} DESC, ${MediaStore.MediaColumns._ID} DESC")
             putInt(ContentResolver.QUERY_ARG_LIMIT, pageSize)
             putInt(ContentResolver.QUERY_ARG_OFFSET, offset.toInt())
         }
@@ -139,6 +144,7 @@ class MediaPagingSource(
                 contentResolver.query(LibraryQuery.COLLECTION, projection, queryArgs, null)?.use { cursor ->
                     val idColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
                     val dateColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_TAKEN)
+                    val modifiedColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
                     val sizeColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
                     val nameColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
                     val typeColumn = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MEDIA_TYPE)
@@ -153,7 +159,7 @@ class MediaPagingSource(
                                 MediaItem(
                                     id = id,
                                     contentUri = MediaItem.uriFor(id, isVideo),
-                                    dateTaken = cursor.getLong(dateColumn),
+                                    dateTaken = LibraryQuery.dateMillis(cursor.getLong(dateColumn), cursor.getLong(modifiedColumn)),
                                     size = cursor.getLong(sizeColumn),
                                     displayName = cursor.getString(nameColumn) ?: "",
                                     isVideo = isVideo,
