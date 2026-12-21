@@ -15,5 +15,13 @@ Telephoto, Media3 ExoPlayer. Versions live in gradle/libs.versions.toml.
 - Deletes go to trash via MediaStore.createTrashRequest, never permanent unless asked.
 - Give complete files, not fragments.
 
+## Design
+Requirements: "Photo Cleaner (Android): Product Requirements Document" (Claude doc). Screens: "Scrubadub: app screens" design (Game Boy Color and Arcade Night themes).
+Both themes ship and are switchable (Home header); palettes in ui/theme, shared retro components in ui/RetroComponents.kt, font res/font/press_start_2p.ttf. Build new screens from those, never hard-coded colors.
+
 ## Current goal
-Persist decisions in Room (ScrubadubDatabase: one row per swipe, undo = delete newest row). Steps 2.3 to 2.5 done. No MediaStore writes yet.
+Decisions persist in Room (ScrubadubDatabase v3: one row per swipe, undo = delete newest row; appliedAt marks rows applied to MediaStore, which can no longer be undone; settings table holds theme, session start, Space cleared / deleted counters).
+Navigation is a small back stack in MainActivity: Home -> Review -> Summary, Waiting room, Delete, Favorites.
+Done (commit 175c676): Home, Review in the design layout, Done applies queued favorites (createFavoriteRequest) then opens the session summary, waiting room (multi-select delete, swipe mode without swipe down), read-only Favorites, restyled Delete (Pending: Apply / Unqueue; Trash: Restore).
+Tested on the API 37 emulator only. Next: test on the Galaxy S25 (migrations 1->2 and 2->3 with existing rows, trash + restore, favorite flag at Done, waiting-room delete, how Samsung Gallery shows them).
+Not built yet: inspect mode (photo zoom, video), Start cleaning by album / month, permanent delete and empty trash, Kept grid.
