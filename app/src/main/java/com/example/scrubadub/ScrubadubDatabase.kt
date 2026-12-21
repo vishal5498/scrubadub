@@ -1,8 +1,7 @@
 package com.example.scrubadub
 
-import android.content.ContentUris
 import android.content.Context
-import android.provider.MediaStore
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -36,13 +35,16 @@ data class DecisionEntity(
     val dateTaken: Long,
     val size: Long,
     val appliedAt: Long? = null,
+    /** Videos live in a different MediaStore collection, so trash / favorite requests need to know. */
+    @ColumnInfo(defaultValue = "0") val isVideo: Boolean = false,
 ) {
     fun toMediaItem(): MediaItem = MediaItem(
         id = mediaId,
-        contentUri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, mediaId),
+        contentUri = MediaItem.uriFor(mediaId, isVideo),
         dateTaken = dateTaken,
         size = size,
         displayName = displayName,
+        isVideo = isVideo,
     )
 
     companion object {
@@ -53,6 +55,7 @@ data class DecisionEntity(
             displayName = mediaItem.displayName,
             dateTaken = mediaItem.dateTaken,
             size = mediaItem.size,
+            isVideo = mediaItem.isVideo,
         )
     }
 }
@@ -141,7 +144,14 @@ private val MIGRATION_2_3 = object : Migration(2, 3) {
     }
 }
 
-@Database(entities = [DecisionEntity::class, SettingEntity::class], version = 3, exportSchema = false)
+private val MIGRATION_3_4 = object : Migration(3, 4) {
+    override fun migrate(connection: SQLiteConnection) {
+        // Every row before v4 is a photo: videos weren't in the review stream yet.
+        connection.execSQL("ALTER TABLE decisions ADD COLUMN isVideo INTEGER NOT NULL DEFAULT 0")
+    }
+}
+
+@Database(entities = [DecisionEntity::class, SettingEntity::class], version = 4, exportSchema = false)
 abstract class ScrubadubDatabase : RoomDatabase() {
 
     abstract fun decisionDao(): DecisionDao
@@ -159,7 +169,7 @@ abstract class ScrubadubDatabase : RoomDatabase() {
                     ScrubadubDatabase::class.java,
                     "scrubadub.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { instance = it }
             }

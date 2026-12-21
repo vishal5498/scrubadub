@@ -156,9 +156,8 @@ private fun WaitingRoomGrid(
                 RetroButton(
                     text = "Delete (${selected.size})",
                     onClick = {
-                        val ids = selected.map { it.id }
-                        viewModel.waitingRoomTrashRequest(ids)?.let {
-                            trashingIds = ids.take(ReviewViewModel.MAX_BATCH).toLongArray()
+                        viewModel.waitingRoomTrashRequest(selected)?.let {
+                            trashingIds = selected.take(ReviewViewModel.MAX_BATCH).map { item -> item.id }.toLongArray()
                             trashLauncher.launch(IntentSenderRequest.Builder(it).build())
                         }
                     },
@@ -214,6 +213,7 @@ private fun WaitingRoomSwipeMode(
         SwipeStage(
             mediaItem = current,
             allowWaitingRoom = false,
+            onInspect = viewModel::inspect,
             onCommit = { decision, item ->
                 viewModel.decideInWaitingRoom(item.id, decision)
                 undoIds = undoIds + item.id

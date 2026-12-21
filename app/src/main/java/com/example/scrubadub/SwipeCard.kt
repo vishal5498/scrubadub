@@ -4,7 +4,9 @@ import android.util.Log
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.key
 import androidx.compose.runtime.Composable
@@ -30,15 +33,18 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
+import androidx.compose.ui.unit.sp
 import com.example.scrubadub.ui.DecisionChip
+import com.example.scrubadub.ui.MediaThumbnail
 import com.example.scrubadub.ui.MutedText
 import com.example.scrubadub.ui.color
 import com.example.scrubadub.ui.label
 import com.example.scrubadub.ui.metadataLine
 import com.example.scrubadub.ui.retroFrame
+import com.example.scrubadub.ui.VideoBadge
 import com.example.scrubadub.ui.vertical
 import com.example.scrubadub.ui.theme.DecisionColors
 import com.example.scrubadub.ui.theme.RetroTheme
@@ -77,6 +83,7 @@ fun SwipeStage(
     onCommit: (Decision, MediaItem) -> Unit,
     modifier: Modifier = Modifier,
     allowWaitingRoom: Boolean = true,
+    onInspect: ((MediaItem) -> Unit)? = null,
     placeholder: @Composable BoxScope.() -> Unit = {},
 ) {
     Column(
@@ -94,7 +101,12 @@ fun SwipeStage(
             Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                 if (mediaItem != null) {
                     key(mediaItem.id) {
-                        SwipeCard(mediaItem = mediaItem, onCommit = onCommit, allowWaitingRoom = allowWaitingRoom)
+                        SwipeCard(
+                            mediaItem = mediaItem,
+                            onCommit = onCommit,
+                            allowWaitingRoom = allowWaitingRoom,
+                            onInspect = onInspect?.let { { it(mediaItem) } },
+                        )
                     }
                 } else {
                     Box(
@@ -121,6 +133,8 @@ fun SwipeCard(
     onCommit: (Decision, MediaItem) -> Unit,
     modifier: Modifier = Modifier,
     allowWaitingRoom: Boolean = true,
+    /** Tap on the card or its ⤢ button opens inspect mode (R2.17). */
+    onInspect: (() -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
 
@@ -164,6 +178,10 @@ fun SwipeCard(
                 translationY = yOffset.value
             }
             .retroFrame(fill = RetroTheme.colors.photoBackdrop, shadow = RetroTheme.colors.photoShadow)
+            .pointerInput(mediaItem.id, onInspect) {
+                // A drag consumes the pointer, so it never also counts as a tap.
+                detectTapGestures(onTap = { if (committedDecision == null) onInspect?.invoke() })
+            }
             .pointerInput(mediaItem.id) {
                 detectDragGestures(
                     onDragStart = { _ ->
@@ -235,13 +253,29 @@ fun SwipeCard(
                 )
             },
     ) {
-        AsyncImage(
-            model = mediaItem.contentUri,
-            contentDescription = mediaItem.displayName,
+        MediaThumbnail(
+            mediaItem = mediaItem,
             contentScale = ContentScale.Fit,
+            videoFrameSizePx = 1080,
             // Inset by the frame's 3dp outline so the photo sits inside it.
             modifier = Modifier.fillMaxSize().padding(3.dp),
         )
+        if (mediaItem.isVideo) {
+            VideoBadge(mediaItem.durationMs, Modifier.align(Alignment.BottomStart).padding(13.dp))
+        }
+        if (onInspect != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(13.dp)
+                    .size(44.dp)
+                    .retroFrame(fill = RetroTheme.colors.background, shadow = null)
+                    .clickable(role = Role.Button, onClickLabel = "Inspect", onClick = onInspect),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(text = "⤢", fontSize = 18.sp)
+            }
+        }
         overlayDecision?.let { decision ->
             val progress = overlayProgress
             if (progress > 0f) {

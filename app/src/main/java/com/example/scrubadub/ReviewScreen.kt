@@ -125,6 +125,7 @@ fun ReviewScreen(
         SwipeStage(
             mediaItem = mediaItem,
             onCommit = { decision, item -> viewModel.onCommit(decision, item) },
+            onInspect = viewModel::inspect,
             modifier = Modifier.weight(1f).padding(top = 4.dp),
         ) {
             when {

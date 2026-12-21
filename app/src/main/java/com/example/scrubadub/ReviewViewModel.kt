@@ -2,7 +2,6 @@ package com.example.scrubadub
 
 import android.app.Application
 import android.content.ContentResolver
-import android.content.ContentUris
 import android.content.IntentSender
 import android.net.Uri
 import android.os.Bundle
@@ -95,13 +94,13 @@ data class SessionSummary(
 
 /**
  * One row of the Start cleaning list (R6.10, R6.11): an album or month, how many of its photos
- * are left to review, and the newest photo as its thumbnail.
+ * are left to review, and the newest photo or video as its thumbnail.
  */
 data class SelectionGroup(
     val selection: ReviewSelection,
     val total: Int,
     val left: Int,
-    val thumbnail: Uri?,
+    val thumbnail: MediaItem?,
 ) {
     val done: Boolean get() = left == 0
 }
@@ -170,6 +169,21 @@ class ReviewViewModel(
     private val sessionStartedAt: StateFlow<Long?> = longSetting(KEY_SESSION_STARTED_AT)
     private val spaceClearedBytes: StateFlow<Long?> = longSetting(KEY_SPACE_CLEARED_BYTES)
     private val deletedCount: StateFlow<Long?> = longSetting(KEY_DELETED_COUNT)
+
+    // ---- Inspect mode (R2.17) ----
+
+    private val _inspecting = MutableStateFlow<MediaItem?>(null)
+
+    /** The photo or video open in inspect mode, shown over every screen; null when closed. */
+    val inspecting: StateFlow<MediaItem?> = _inspecting
+
+    fun inspect(item: MediaItem) {
+        _inspecting.value = item
+    }
+
+    fun closeInspect() {
+        _inspecting.value = null
+    }
 
     // ---- Review selection (album or month) ----
 
@@ -302,7 +316,16 @@ class ReviewViewModel(
             selection = selection,
             total = items.size,
             left = items.count { it.id !in decided },
-            thumbnail = newest?.let { ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, it.id) },
+            thumbnail = newest?.let {
+                MediaItem(
+                    id = it.id,
+                    contentUri = MediaItem.uriFor(it.id, it.isVideo),
+                    dateTaken = it.dateMillis,
+                    size = 0,
+                    displayName = "",
+                    isVideo = it.isVideo,
+                )
+            },
         )
     }
 
@@ -411,8 +434,8 @@ class ReviewViewModel(
     }
 
     /** Trash request for waiting-room photos (R4.5). Call [onWaitingRoomTrashed] once the user confirms. */
-    fun waitingRoomTrashRequest(mediaIds: List<Long>): IntentSender? =
-        mediaStoreRequest(urisFor(mediaIds.take(MAX_BATCH))) { uris ->
+    fun waitingRoomTrashRequest(items: List<MediaItem>): IntentSender? =
+        mediaStoreRequest(items.take(MAX_BATCH).map { it.contentUri }) { uris ->
             MediaStore.createTrashRequest(contentResolver, uris, true).intentSender
         }
 
@@ -424,8 +447,8 @@ class ReviewViewModel(
         }
     }
 
-    fun restoreRequest(mediaIds: List<Long>): IntentSender? =
-        mediaStoreRequest(urisFor(mediaIds)) { uris ->
+    fun restoreRequest(items: List<MediaItem>): IntentSender? =
+        mediaStoreRequest(items.take(MAX_BATCH).map { it.contentUri }) { uris ->
             MediaStore.createTrashRequest(contentResolver, uris, false).intentSender
         }
 
@@ -434,9 +457,6 @@ class ReviewViewModel(
         mediaStoreRequest(
             favorites.value.filterNot { it.flaggedInAndroid }.take(MAX_BATCH).map { it.mediaItem.contentUri },
         ) { uris -> MediaStore.createFavoriteRequest(contentResolver, uris, true).intentSender }
-
-    private fun urisFor(mediaIds: List<Long>): List<Uri> =
-        mediaIds.map { ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, it) }
 
     private fun mediaStoreRequest(uris: List<Uri>, create: (List<Uri>) -> IntentSender): IntentSender? {
         if (uris.isEmpty()) return null
@@ -472,22 +492,24 @@ class ReviewViewModel(
 
     private fun queryLibraryIndex(): List<LibraryItem>? {
         val projection = arrayOf(
-            MediaStore.Images.Media._ID,
-            MediaStore.Images.Media.BUCKET_ID,
-            MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
-            MediaStore.Images.Media.DATE_TAKEN,
-            MediaStore.Images.Media.DATE_ADDED,
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.BUCKET_ID,
+            MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
+            MediaStore.MediaColumns.DATE_TAKEN,
+            MediaStore.MediaColumns.DATE_ADDED,
+            MediaStore.Files.FileColumns.MEDIA_TYPE,
         )
         val queryArgs = Bundle().apply {
-            putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "${MediaStore.Images.Media.IS_TRASHED} = 0")
+            putString(ContentResolver.QUERY_ARG_SQL_SELECTION, LibraryQuery.BASE_SELECTION)
         }
-        return contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, projection, queryArgs, null)
+        return contentResolver.query(LibraryQuery.COLLECTION, projection, queryArgs, null)
             ?.use { cursor ->
-                val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-                val bucketIdColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_ID)
-                val bucketNameColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
-                val takenColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_TAKEN)
-                val addedColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
+                val idColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                val bucketIdColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.BUCKET_ID)
+                val bucketNameColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+                val takenColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_TAKEN)
+                val addedColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
+                val typeColumn = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MEDIA_TYPE)
                 ArrayList<LibraryItem>(cursor.count).apply {
                     while (cursor.moveToNext()) {
                         val taken = if (cursor.isNull(takenColumn)) 0L else cursor.getLong(takenColumn)
@@ -496,6 +518,7 @@ class ReviewViewModel(
                                 id = cursor.getLong(idColumn),
                                 bucketId = cursor.getString(bucketIdColumn),
                                 bucketName = cursor.getString(bucketNameColumn),
+                                isVideo = LibraryQuery.isVideo(cursor.getInt(typeColumn)),
                                 // Same fallback as ReviewSelection.Month's SQL: DATE_ADDED is in seconds.
                                 dateMillis = if (taken > 0) taken else cursor.getLong(addedColumn) * 1000,
                             ),
@@ -587,26 +610,27 @@ class ReviewViewModel(
     private fun queryStates(mediaIds: List<Long>): Map<Long, MediaStoreState> {
         val result = HashMap<Long, MediaStoreState>()
         val projection = arrayOf(
-            MediaStore.Images.Media._ID,
-            MediaStore.Images.Media.IS_TRASHED,
-            MediaStore.Images.Media.IS_FAVORITE,
-            MediaStore.Images.Media.DATE_EXPIRES,
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.IS_TRASHED,
+            MediaStore.MediaColumns.IS_FAVORITE,
+            MediaStore.MediaColumns.DATE_EXPIRES,
         )
         mediaIds.chunked(QUERY_CHUNK).forEach { chunk ->
             val queryArgs = Bundle().apply {
                 putString(
                     ContentResolver.QUERY_ARG_SQL_SELECTION,
-                    "${MediaStore.Images.Media._ID} IN (${chunk.joinToString(",") { "?" }})",
+                    "${MediaStore.MediaColumns._ID} IN (${chunk.joinToString(",") { "?" }})",
                 )
                 putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, chunk.map { it.toString() }.toTypedArray())
                 // Include trashed items, which MediaStore hides by default.
                 putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE)
             }
-            contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, projection, queryArgs, null)?.use { cursor ->
-                val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-                val trashedColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.IS_TRASHED)
-                val favoriteColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.IS_FAVORITE)
-                val expiresColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_EXPIRES)
+            // Files collection: photos and videos in one query.
+            contentResolver.query(LibraryQuery.COLLECTION, projection, queryArgs, null)?.use { cursor ->
+                val idColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                val trashedColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.IS_TRASHED)
+                val favoriteColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.IS_FAVORITE)
+                val expiresColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_EXPIRES)
                 while (cursor.moveToNext()) {
                     result[cursor.getLong(idColumn)] = MediaStoreState(
                         isTrashed = cursor.getInt(trashedColumn) == 1,

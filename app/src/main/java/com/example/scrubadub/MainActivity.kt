@@ -176,6 +176,11 @@ fun PhotoCleanerScreen(
                 }
             }
         }
+        // Inspect mode sits over whichever screen opened it (R2.17).
+        val inspecting by viewModel.inspecting.collectAsState()
+        inspecting?.let { item ->
+            InspectScreen(mediaItem = item, onClose = viewModel::closeInspect)
+        }
     }
 }
 

@@ -20,9 +20,10 @@ Requirements: "Photo Cleaner (Android): Product Requirements Document" (Claude d
 Both themes ship and are switchable (Home header); palettes in ui/theme, shared retro components in ui/RetroComponents.kt, font res/font/press_start_2p.ttf. Build new screens from those, never hard-coded colors.
 
 ## Current goal
-Decisions persist in Room (ScrubadubDatabase v3: one row per swipe, undo = delete newest row; appliedAt marks rows applied to MediaStore, which can no longer be undone; settings table holds theme, session start, Space cleared / deleted counters).
+Decisions persist in Room (ScrubadubDatabase v4: one row per swipe, isVideo marks videos (their MediaStore URIs differ), undo = delete newest row; appliedAt marks rows applied to MediaStore, which can no longer be undone; settings table holds theme, session start, Space cleared / deleted counters).
 Navigation is a small back stack in MainActivity: Home -> Review -> Summary, Waiting room, Delete, Favorites.
 Done (commit 175c676): Home, Review in the design layout, Done applies queued favorites (createFavoriteRequest) then opens the session summary, waiting room (multi-select delete, swipe mode without swipe down), read-only Favorites, restyled Delete (Pending: Apply / Unqueue; Trash: Restore).
 Tested on the API 37 emulator only. Next: test on the Galaxy S25 (migrations 1->2 and 2->3 with existing rows, trash + restore, favorite flag at Done, waiting-room delete, how Samsung Gallery shows them).
 Start cleaning by album / month is in (Home -> Start cleaning -> Review limited to the selection; counts come from a MediaStore index in ReviewViewModel).
-Not built yet: inspect mode (photo zoom, video), permanent delete and empty trash, Kept grid.
+Inspect mode is in (InspectScreen.kt, shown over any screen: Telephoto zoom for photos, ExoPlayer for videos with a software-decoder retry). Videos are in the review stream (MediaStore Files collection, images + videos).
+Not built yet: permanent delete and empty trash, Kept grid, tap buttons per gesture (R2.10), composite identity (R5.4). Some copy still says "photo" for photos and videos (e.g. SummaryScreen).

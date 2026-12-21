@@ -1,7 +1,7 @@
 package com.example.scrubadub
 
 import android.content.ContentResolver
-import android.content.ContentUris
+import android.net.Uri
 import android.os.Bundle
 import android.provider.MediaStore
 import androidx.paging.PagingSource
@@ -27,7 +27,7 @@ sealed interface ReviewSelection {
     fun encode(): ArrayList<String>
 
     data class Album(val bucketId: String, override val label: String) : ReviewSelection {
-        override fun sqlSelection() = "${MediaStore.Images.Media.BUCKET_ID} = ?" to arrayOf(bucketId)
+        override fun sqlSelection() = "${MediaStore.MediaColumns.BUCKET_ID} = ?" to arrayOf(bucketId)
 
         override fun matches(item: LibraryItem) = item.bucketId == bucketId
 
@@ -37,8 +37,8 @@ sealed interface ReviewSelection {
     /** [startMillis] inclusive, [endMillis] exclusive, local time. */
     data class Month(val startMillis: Long, val endMillis: Long, override val label: String) : ReviewSelection {
         override fun sqlSelection(): Pair<String, Array<String>> {
-            val taken = MediaStore.Images.Media.DATE_TAKEN
-            val added = MediaStore.Images.Media.DATE_ADDED // seconds
+            val taken = MediaStore.MediaColumns.DATE_TAKEN
+            val added = MediaStore.MediaColumns.DATE_ADDED // seconds
             return "(($taken >= ? AND $taken < ?) OR (($taken IS NULL OR $taken = 0) AND $added >= ? AND $added < ?))" to
                 arrayOf(
                     startMillis.toString(),
@@ -73,17 +73,31 @@ sealed interface ReviewSelection {
     }
 }
 
-/** One photo in the library index used for the Start cleaning counts and progress. */
+/** Photos and videos together: MediaStore's Files collection, filtered by media type. */
+object LibraryQuery {
+    val COLLECTION: Uri = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
+
+    /** Images and videos only (no audio, documents or other files), not trashed. */
+    val BASE_SELECTION =
+        "${MediaStore.Files.FileColumns.MEDIA_TYPE} IN (" +
+            "${MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE}, ${MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO})" +
+            " AND ${MediaStore.MediaColumns.IS_TRASHED} = 0"
+
+    fun isVideo(mediaType: Int) = mediaType == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
+}
+
+/** One photo or video in the library index used for the Start cleaning counts and progress. */
 data class LibraryItem(
     val id: Long,
     val bucketId: String?,
     val bucketName: String?,
+    val isVideo: Boolean,
     /** DATE_TAKEN, or DATE_ADDED when there is no date taken. Millis. */
     val dateMillis: Long,
 )
 
 /**
- * Pages through non-trashed images, newest first, limited to [selection] when given.
+ * Pages through non-trashed photos and videos together, newest first, limited to [selection] when given.
  * Keys are page numbers (0, 1, 2, ...).
  */
 class MediaPagingSource(
@@ -97,53 +111,61 @@ class MediaPagingSource(
         val offset = pageNumber * pageSize
 
         val projection = arrayOf(
-            MediaStore.Images.Media._ID,
-            MediaStore.Images.Media.DISPLAY_NAME,
-            MediaStore.Images.Media.DATE_TAKEN,
-            MediaStore.Images.Media.SIZE,
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.DATE_TAKEN,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.Files.FileColumns.MEDIA_TYPE,
+            MediaStore.MediaColumns.DURATION,
+            MediaStore.MediaColumns.WIDTH,
+            MediaStore.MediaColumns.HEIGHT,
         )
 
-        val notTrashed = "${MediaStore.Images.Media.IS_TRASHED} = 0"
+        val base = LibraryQuery.BASE_SELECTION
         val (where, whereArgs) = selection?.sqlSelection()
-            ?.let { (sql, args) -> "$notTrashed AND ($sql)" to args }
-            ?: (notTrashed to emptyArray())
+            ?.let { (sql, args) -> "$base AND ($sql)" to args }
+            ?: (base to emptyArray())
 
         val queryArgs = Bundle().apply {
             putString(ContentResolver.QUERY_ARG_SQL_SELECTION, where)
             if (whereArgs.isNotEmpty()) putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, whereArgs)
-            putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, "${MediaStore.Images.Media.DATE_TAKEN} DESC")
+            putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, "${MediaStore.MediaColumns.DATE_TAKEN} DESC")
             putInt(ContentResolver.QUERY_ARG_LIMIT, pageSize)
             putInt(ContentResolver.QUERY_ARG_OFFSET, offset.toInt())
         }
 
         return try {
             val items: List<MediaItem> = withContext(Dispatchers.IO) {
-                contentResolver.query(
-                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                    projection,
-                    queryArgs,
-                    null,
-                )?.use { cursor ->
-                    val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-                    val dateColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_TAKEN)
-                    val sizeColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
-                    val nameColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
+                contentResolver.query(LibraryQuery.COLLECTION, projection, queryArgs, null)?.use { cursor ->
+                    val idColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                    val dateColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_TAKEN)
+                    val sizeColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+                    val nameColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+                    val typeColumn = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MEDIA_TYPE)
+                    val durationColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DURATION)
+                    val widthColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.WIDTH)
+                    val heightColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.HEIGHT)
                     buildList<MediaItem> {
                         while (cursor.moveToNext()) {
                             val id = cursor.getLong(idColumn)
+                            val isVideo = LibraryQuery.isVideo(cursor.getInt(typeColumn))
                             add(
                                 MediaItem(
                                     id = id,
-                                    contentUri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id),
+                                    contentUri = MediaItem.uriFor(id, isVideo),
                                     dateTaken = cursor.getLong(dateColumn),
                                     size = cursor.getLong(sizeColumn),
                                     displayName = cursor.getString(nameColumn) ?: "",
+                                    isVideo = isVideo,
+                                    durationMs = cursor.getLong(durationColumn),
+                                    width = cursor.getInt(widthColumn),
+                                    height = cursor.getInt(heightColumn),
                                 ),
                             )
                         }
                     }
                 }
-            } ?: return LoadResult.Error(Exception("Failed to query MediaStore images"))
+            } ?: return LoadResult.Error(Exception("Failed to query MediaStore"))
 
             LoadResult.Page(
                 data = items,

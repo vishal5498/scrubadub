@@ -48,6 +48,7 @@ fun FavoritesScreen(
         RetroPhotoGrid(
             items = favorites.map { it.mediaItem },
             caption = { item -> if (item.id in queuedIds) "Queued" else null },
+            onOpen = viewModel::inspect,
             modifier = Modifier.weight(1f),
         )
     }

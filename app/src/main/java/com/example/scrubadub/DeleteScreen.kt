@@ -95,8 +95,13 @@ fun DeleteScreen(
                 )
                 return@RetroScreen
             }
-            // Tapping selects for now; it will open inspect mode once that exists (R3.7).
-            RetroPhotoGrid(items = pendingDeletes, selection = pendingSelection, modifier = Modifier.weight(1f))
+            // Tap opens inspect mode (R3.7); long-press (or SELECT) selects.
+            RetroPhotoGrid(
+                items = pendingDeletes,
+                selection = pendingSelection,
+                onOpen = viewModel::inspect,
+                modifier = Modifier.weight(1f),
+            )
 
             val selected = pendingSelection.selectedIn(pendingDeletes)
             val target = selected.ifEmpty { pendingDeletes }.take(ReviewViewModel.MAX_BATCH)
@@ -171,7 +176,7 @@ fun DeleteScreen(
                 RetroButton(
                     text = "Restore (${formatCount(selected.size)})",
                     onClick = {
-                        viewModel.restoreRequest(selected.map { it.id })?.let {
+                        viewModel.restoreRequest(selected)?.let {
                             mediaStoreLauncher.launch(IntentSenderRequest.Builder(it).build())
                         }
                     },

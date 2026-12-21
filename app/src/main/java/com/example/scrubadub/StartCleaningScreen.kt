@@ -24,14 +24,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
-import coil3.compose.AsyncImage
+import com.example.scrubadub.ui.MediaThumbnail
 import com.example.scrubadub.ui.MutedText
 import com.example.scrubadub.ui.RetroBorder
 import com.example.scrubadub.ui.RetroEmptyMessage
@@ -106,15 +105,17 @@ private fun SelectionList(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                AsyncImage(
-                    model = group.thumbnail,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
+                val thumbnail = group.thumbnail
+                Box(
                     modifier = Modifier
                         .size(48.dp)
                         .background(RetroTheme.colors.photoBackdrop)
                         .border(RetroBorder, outline),
-                )
+                ) {
+                    if (thumbnail != null) {
+                        MediaThumbnail(mediaItem = thumbnail, videoFrameSizePx = 192, modifier = Modifier.matchParentSize())
+                    }
+                }
                 Text(
                     text = group.selection.label,
                     style = RetroType.Small,

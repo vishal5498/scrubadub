@@ -1,5 +1,8 @@
 package com.example.scrubadub.ui
 
+import android.graphics.Bitmap
+import android.util.Size
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -31,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -42,8 +46,10 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -57,6 +63,8 @@ import com.example.scrubadub.MediaItem
 import com.example.scrubadub.ui.theme.DecisionColors
 import com.example.scrubadub.ui.theme.RetroTheme
 import com.example.scrubadub.ui.theme.RetroType
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -499,12 +507,8 @@ fun RetroPhotoTile(
                 },
             ),
     ) {
-        AsyncImage(
-            model = mediaItem.contentUri,
-            contentDescription = mediaItem.displayName,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-        )
+        MediaThumbnail(mediaItem = mediaItem, modifier = Modifier.fillMaxSize())
+        if (mediaItem.isVideo) VideoBadge(mediaItem.durationMs, Modifier.align(Alignment.BottomStart).padding(6.dp))
         Box(Modifier.matchParentSize().border(if (selected) 5.dp else RetroBorder, colors.outline))
         if (selected) {
             Box(
@@ -521,6 +525,61 @@ fun RetroPhotoTile(
     }
 }
 
+/**
+ * Thumbnail for a photo or a video. Photos load through Coil; videos use Android's own
+ * thumbnail (ContentResolver.loadThumbnail), since Coil can't decode video frames without an
+ * extra library.
+ */
+@Composable
+fun MediaThumbnail(
+    mediaItem: MediaItem,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop,
+    videoFrameSizePx: Int = 512,
+) {
+    if (!mediaItem.isVideo) {
+        AsyncImage(
+            model = mediaItem.contentUri,
+            contentDescription = mediaItem.displayName,
+            contentScale = contentScale,
+            modifier = modifier,
+        )
+        return
+    }
+    val resolver = LocalContext.current.contentResolver
+    val frame by produceState<Bitmap?>(initialValue = null, mediaItem.contentUri, videoFrameSizePx) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                resolver.loadThumbnail(mediaItem.contentUri, Size(videoFrameSizePx, videoFrameSizePx), null)
+            }.getOrNull()
+        }
+    }
+    val bitmap = frame
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap.asImageBitmap(),
+            contentDescription = mediaItem.displayName,
+            contentScale = contentScale,
+            modifier = modifier,
+        )
+    } else {
+        Box(modifier)
+    }
+}
+
+/** "▶ 0:42" over a video thumbnail (R2.20); just "▶" when the length isn't known. */
+@Composable
+fun VideoBadge(durationMs: Long, modifier: Modifier = Modifier) {
+    Text(
+        text = if (durationMs > 0) "▶ ${formatDuration(durationMs)}" else "▶",
+        style = RetroType.Small,
+        color = DecisionColors.OnDecision,
+        modifier = modifier
+            .background(Color(0xCC000000))
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+    )
+}
+
 /** A themed box for content placed over a photo area (empty / loading states). */
 @Composable
 fun RetroPanel(modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
@@ -530,6 +589,19 @@ fun RetroPanel(modifier: Modifier = Modifier, content: @Composable BoxScope.() -
 // ---------------------------------------------------------------------------------------------
 // Formatting
 // ---------------------------------------------------------------------------------------------
+
+/** 0:42, 12:05, 1:02:03 */
+fun formatDuration(ms: Long): String {
+    val totalSeconds = (ms / 1000).coerceAtLeast(0)
+    val hours = totalSeconds / 3600
+    val minutes = (totalSeconds % 3600) / 60
+    val seconds = totalSeconds % 60
+    return if (hours > 0) {
+        String.format(Locale.getDefault(), "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        String.format(Locale.getDefault(), "%d:%02d", minutes, seconds)
+    }
+}
 
 /** 1,234 */
 fun formatCount(count: Int): String = NumberFormat.getIntegerInstance().format(count)
