@@ -1,52 +1,46 @@
 package com.example.scrubadub
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.PrimaryTabRow
-import androidx.compose.material3.Tab
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import coil3.compose.AsyncImage
+import com.example.scrubadub.ui.MutedText
+import com.example.scrubadub.ui.RetroButton
+import com.example.scrubadub.ui.RetroButtonStyle
+import com.example.scrubadub.ui.RetroEmptyMessage
+import com.example.scrubadub.ui.RetroHeader
+import com.example.scrubadub.ui.RetroPhotoGrid
+import com.example.scrubadub.ui.RetroScreen
+import com.example.scrubadub.ui.RetroSegmented
+import com.example.scrubadub.ui.RetroTextButton
+import com.example.scrubadub.ui.formatBytes
+import com.example.scrubadub.ui.formatCount
+import com.example.scrubadub.ui.rememberSelectionState
 import kotlin.math.ceil
 
-private const val GRID_COLUMNS = 3
 private const val DAY_MILLIS = 24L * 60 * 60 * 1000
 
 /**
- * The Delete pile. Pending: swiped left, still on the phone. Trash: moved to Android's trash by
- * Scrubadub, restorable until Android deletes it for good (about 30 days).
+ * The Delete screen (PRD 5.3). Pending: swiped left, still on the phone; Apply delete moves the
+ * selected photos (or all, when none are selected) to Android's trash with one confirmation.
+ * Trash: moved there by Scrubadub, restorable until Android deletes it for good (about 30 days).
  */
 @Composable
 fun DeleteScreen(
+    onBack: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: ReviewViewModel = viewModel(),
 ) {
@@ -54,81 +48,135 @@ fun DeleteScreen(
     val trashedItems by viewModel.trashedItems.collectAsState()
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
 
+    val pendingSelection = rememberSelectionState()
+    val trashSelection = rememberSelectionState()
+    val selection = if (selectedTab == 0) pendingSelection else trashSelection
+
     // Every system confirmation ends in reconcile(), which reads MediaStore back into Room.
+    // A cancelled dialog changes nothing (R3.12).
     val mediaStoreLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult(),
-    ) { _ -> viewModel.reconcile() }
+    ) { _ ->
+        viewModel.reconcile()
+        pendingSelection.clear()
+        trashSelection.clear()
+    }
 
-    Column(modifier = modifier.fillMaxSize().safeDrawingPadding()) {
-        PrimaryTabRow(selectedTabIndex = selectedTab) {
-            Tab(
-                selected = selectedTab == 0,
-                onClick = { selectedTab = 0 },
-                text = { Text("Pending (${pendingDeletes.size})") },
-            )
-            Tab(
-                selected = selectedTab == 1,
-                onClick = { selectedTab = 1 },
-                text = { Text("Trash (${trashedItems.size})") },
-            )
-        }
+    BackHandler(enabled = selection.active) { selection.clear() }
 
-        when (selectedTab) {
-            0 -> if (pendingDeletes.isEmpty()) {
-                EmptyMessage("Nothing waiting to be deleted.\nSwipe left on a photo to add it here.")
-            } else {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = "These photos are still on your phone. Moving them to trash keeps them " +
-                            "restorable for about 30 days.",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    val batch = minOf(pendingDeletes.size, ReviewViewModel.MAX_BATCH)
-                    Button(
-                        onClick = {
-                            viewModel.trashRequest()?.let {
-                                mediaStoreLauncher.launch(IntentSenderRequest.Builder(it).build())
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(if (batch == 1) "Move 1 photo to trash" else "Move $batch photos to trash")
-                    }
+    RetroScreen(modifier = modifier) {
+        RetroHeader(
+            title = "DELETE",
+            onBack = onBack,
+            trailing = {
+                val items = if (selectedTab == 0) pendingDeletes.map { it.id } else trashedItems.map { it.mediaItem.id }
+                if (selection.active) {
+                    RetroTextButton(text = "Cancel", onClick = { selection.clear() })
+                } else if (items.isNotEmpty()) {
+                    RetroTextButton(text = "Select", onClick = { selection.start() })
                 }
-                PhotoGrid(
-                    cells = pendingDeletes.map { item ->
-                        PhotoGridCellData(item, caption = null, actionLabel = "Keep") {
-                            viewModel.keepInstead(item.id)
+            },
+        )
+
+        RetroSegmented(
+            options = listOf(
+                "Pending ${formatCount(pendingDeletes.size)}",
+                "Trash ${formatCount(trashedItems.size)}",
+            ),
+            selectedIndex = selectedTab,
+            onSelect = { selectedTab = it },
+        )
+
+        if (selectedTab == 0) {
+            if (pendingDeletes.isEmpty()) {
+                RetroEmptyMessage(
+                    text = "Nothing waiting to be deleted.\nSwipe left on a photo to add it here.",
+                    modifier = Modifier.weight(1f),
+                )
+                return@RetroScreen
+            }
+            // Tapping selects for now; it will open inspect mode once that exists (R3.7).
+            RetroPhotoGrid(items = pendingDeletes, selection = pendingSelection, modifier = Modifier.weight(1f))
+
+            val selected = pendingSelection.selectedIn(pendingDeletes)
+            val target = selected.ifEmpty { pendingDeletes }.take(ReviewViewModel.MAX_BATCH)
+            MutedText(
+                text = if (selected.isEmpty()) {
+                    "All ${formatCount(target.size)} · ${formatBytes(target.sumOf { it.size })} will move to trash"
+                } else {
+                    "${formatCount(selected.size)} selected · ${formatBytes(target.sumOf { it.size })} will move to trash"
+                },
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (selected.isEmpty()) {
+                    RetroButton(
+                        text = "Select all",
+                        onClick = { pendingSelection.selectAll(pendingDeletes.map { it.id }) },
+                        style = RetroButtonStyle.Secondary,
+                        smallText = true,
+                        modifier = Modifier.weight(1.2f),
+                    )
+                } else {
+                    // Back to unreviewed (R3.7).
+                    RetroButton(
+                        text = "Unqueue",
+                        onClick = {
+                            viewModel.removeFromDeleteQueue(selected.map { it.id })
+                            pendingSelection.clear()
+                        },
+                        style = RetroButtonStyle.Secondary,
+                        smallText = true,
+                        modifier = Modifier.weight(1.2f),
+                    )
+                }
+                RetroButton(
+                    text = "Apply delete (${formatCount(target.size)})",
+                    onClick = {
+                        viewModel.trashRequest(selected.takeIf { it.isNotEmpty() }?.map { it.id })?.let {
+                            mediaStoreLauncher.launch(IntentSenderRequest.Builder(it).build())
                         }
                     },
+                    style = RetroButtonStyle.Danger,
+                    modifier = Modifier.weight(2f),
                 )
             }
-
-            else -> if (trashedItems.isEmpty()) {
-                EmptyMessage("Trash is empty.\nPhotos you move to trash from Scrubadub show up here.")
-            } else {
-                Text(
-                    text = "Android deletes these for good when the time runs out. Restore puts a photo " +
-                        "back and marks it as kept.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(16.dp),
+        } else {
+            if (trashedItems.isEmpty()) {
+                RetroEmptyMessage(
+                    text = "Trash is empty.\nPhotos you move to trash from Scrubadub show up here.",
+                    modifier = Modifier.weight(1f),
                 )
-                val now = System.currentTimeMillis()
-                PhotoGrid(
-                    cells = trashedItems.map { trashed ->
-                        PhotoGridCellData(
-                            mediaItem = trashed.mediaItem,
-                            caption = trashed.expiresAtMillis?.let { daysLeftLabel(it - now) },
-                            actionLabel = "Restore",
-                        ) {
-                            viewModel.restoreRequest(listOf(trashed.mediaItem.id))?.let {
-                                mediaStoreLauncher.launch(IntentSenderRequest.Builder(it).build())
-                            }
+                return@RetroScreen
+            }
+            val now = System.currentTimeMillis()
+            val expiries = trashedItems.associate { it.mediaItem.id to it.expiresAtMillis }
+            MutedText("Android deletes trashed photos for good after about 30 days. Select photos to restore them.")
+            RetroPhotoGrid(
+                items = trashedItems.map { it.mediaItem },
+                selection = trashSelection,
+                caption = { item -> expiries[item.id]?.let { daysLeftLabel(it - now) } },
+                modifier = Modifier.weight(1f),
+            )
+            val selected = trashSelection.selectedIn(trashedItems.map { it.mediaItem })
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                RetroButton(
+                    text = "Select all",
+                    onClick = { trashSelection.selectAll(trashedItems.map { it.mediaItem.id }) },
+                    style = RetroButtonStyle.Secondary,
+                    smallText = true,
+                    modifier = Modifier.weight(1.2f),
+                )
+                RetroButton(
+                    text = "Restore (${formatCount(selected.size)})",
+                    onClick = {
+                        viewModel.restoreRequest(selected.map { it.id })?.let {
+                            mediaStoreLauncher.launch(IntentSenderRequest.Builder(it).build())
                         }
                     },
+                    enabled = selected.isNotEmpty(),
+                    modifier = Modifier.weight(2f),
                 )
             }
         }
@@ -141,61 +189,5 @@ private fun daysLeftLabel(remainingMillis: Long): String {
         days <= 0 -> "Deleting soon"
         days == 1 -> "1 day left"
         else -> "$days days left"
-    }
-}
-
-// ---- Shared with FavoritesScreen ----
-
-internal class PhotoGridCellData(
-    val mediaItem: MediaItem,
-    val caption: String?,
-    val actionLabel: String,
-    val onAction: () -> Unit,
-)
-
-@Composable
-internal fun PhotoGrid(cells: List<PhotoGridCellData>, modifier: Modifier = Modifier) {
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(GRID_COLUMNS),
-        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = modifier.fillMaxSize(),
-    ) {
-        items(cells, key = { it.mediaItem.id }) { cell -> PhotoGridCell(cell) }
-    }
-}
-
-@Composable
-private fun PhotoGridCell(cell: PhotoGridCellData) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        AsyncImage(
-            model = cell.mediaItem.contentUri,
-            contentDescription = cell.mediaItem.displayName,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f)
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-        )
-        cell.caption?.let {
-            Text(
-                text = it,
-                style = MaterialTheme.typography.labelSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        }
-        TextButton(onClick = cell.onAction) {
-            Text(cell.actionLabel)
-        }
-    }
-}
-
-@Composable
-internal fun EmptyMessage(text: String, modifier: Modifier = Modifier) {
-    Box(modifier = modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-        Text(text = text, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyLarge)
     }
 }

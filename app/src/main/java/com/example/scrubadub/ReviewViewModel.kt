@@ -9,11 +9,13 @@ import android.os.Bundle
 import android.provider.MediaStore
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.paging.Pager
 import androidx.paging.PagingConfig
 import androidx.paging.PagingData
 import androidx.paging.cachedIn
+import com.example.scrubadub.ui.theme.ThemeChoice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,6 +50,41 @@ data class FavoriteItem(
     val flaggedInAndroid: Boolean,
 )
 
+/** Reviewed vs. total photos in the library (R2.14, R6.8). Trashed photos count in neither. */
+data class ReviewProgress(
+    val reviewed: Int,
+    val total: Int?,
+) {
+    val left: Int? get() = total?.let { (it - reviewed).coerceAtLeast(0) }
+
+    val fraction: Float get() = if (total == null || total == 0) 0f else (reviewed.toFloat() / total).coerceIn(0f, 1f)
+
+    val percent: Int get() = (fraction * 100).toInt()
+}
+
+/** Numbers on the home screen (R6.1, R6.2). */
+data class HomeStats(
+    val spaceClearedBytes: Long,
+    val favorites: Int,
+    val kept: Int,
+    val deleted: Int,
+    val pendingDeletes: Int,
+    val waitingRoom: Int,
+    val progress: ReviewProgress,
+)
+
+data class SummaryGroup(
+    val decision: Decision,
+    val count: Int,
+    val bytes: Long,
+)
+
+/** What happened in one review session (R3.3). [groups] are in the design's order. */
+data class SessionSummary(
+    val reviewed: Int,
+    val groups: List<SummaryGroup>,
+)
+
 /** What MediaStore currently says about one photo. */
 private data class MediaStoreState(
     val isTrashed: Boolean,
@@ -64,13 +101,19 @@ private data class MediaStoreState(
  * Trash and favorite changes in MediaStore are made through the system's createTrashRequest /
  * createFavoriteRequest (standard Android, same on every brand); [reconcile] then reads MediaStore
  * back and records in Room what actually happened.
+ *
+ * Settings ([SettingsDao]) hold the theme, the current session's start time and the
+ * Space cleared / deleted counters, which only grow when photos go to trash (R6.1).
  */
 class ReviewViewModel(
     application: Application,
+    private val savedStateHandle: SavedStateHandle,
 ) : AndroidViewModel(application) {
 
     private val contentResolver: ContentResolver = application.contentResolver
-    private val decisionDao = ScrubadubDatabase.get(application).decisionDao()
+    private val database = ScrubadubDatabase.get(application)
+    private val decisionDao = database.decisionDao()
+    private val settingsDao = database.settingsDao()
 
     /** null until the first read from Room completes. */
     private val decisions: StateFlow<List<DecisionEntity>?> = decisionDao.observeAll()
@@ -79,7 +122,35 @@ class ReviewViewModel(
     /** Trash expiry per media id, filled in by [reconcile]. */
     private val trashExpiries = MutableStateFlow<Map<Long, Long>>(emptyMap())
 
+    /** Non-trashed photos in the library; null until counted. */
+    private val libraryTotal = MutableStateFlow<Int?>(null)
+
     private val reconcileMutex = Mutex()
+
+    init {
+        viewModelScope.launch { reconcileMutex.withLock { ensureCounters() } }
+    }
+
+    // ---- Settings ----
+
+    /** null until loaded, so the app can wait instead of flashing the wrong theme. */
+    val themeChoice: StateFlow<ThemeChoice?> = settingsDao.observe(KEY_THEME)
+        .map { ThemeChoice.fromName(it) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    fun setThemeChoice(choice: ThemeChoice) {
+        viewModelScope.launch { settingsDao.put(SettingEntity(KEY_THEME, choice.name)) }
+    }
+
+    private fun longSetting(name: String): StateFlow<Long?> = settingsDao.observe(name)
+        .map { it?.toLongOrNull() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    private val sessionStartedAt: StateFlow<Long?> = longSetting(KEY_SESSION_STARTED_AT)
+    private val spaceClearedBytes: StateFlow<Long?> = longSetting(KEY_SPACE_CLEARED_BYTES)
+    private val deletedCount: StateFlow<Long?> = longSetting(KEY_DELETED_COUNT)
+
+    // ---- Photo list ----
 
     private val pager = Pager(
         config = PagingConfig(pageSize = MediaPagingSource.PAGE_SIZE),
@@ -93,6 +164,8 @@ class ReviewViewModel(
         emitAll(pager.flow)
     }.cachedIn(viewModelScope)
 
+    // ---- Queues derived from Room ----
+
     private fun <T> derive(transform: (List<DecisionEntity>) -> T): StateFlow<T> =
         decisions
             .map { transform(it.orEmpty()) }
@@ -104,8 +177,6 @@ class ReviewViewModel(
     val undoStack: StateFlow<List<UndoEntry>> = derive { list ->
         list.filter { it.appliedAt == null }.map { UndoEntry(it.mediaId, it.decision) }
     }
-
-    val keptCount: StateFlow<Int> = derive { list -> list.count { it.decision == Decision.KEEP } }
 
     /** Swiped left, not yet in the system trash. */
     val pendingDeletes: StateFlow<List<MediaItem>> = derive { list ->
@@ -120,15 +191,87 @@ class ReviewViewModel(
             .map { TrashedItem(it.toMediaItem(), expiries[it.mediaId]) }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    /** Favorites, newest first. Unflagged ones are queued and get flagged at the next Done (R3.2). */
     val favorites: StateFlow<List<FavoriteItem>> = derive { list ->
         list.filter { it.decision == Decision.FAVORITE }
             .sortedByDescending { it.decidedAt }
             .map { FavoriteItem(it.toMediaItem(), flaggedInAndroid = it.appliedAt != null) }
     }
 
+    /** Waiting room, oldest first (the order they were sent there). */
     val waitingRoom: StateFlow<List<MediaItem>> = derive { list ->
         list.filter { it.decision == Decision.WAITING_ROOM }.map { it.toMediaItem() }
     }
+
+    val progress: StateFlow<ReviewProgress> = combine(decisions, libraryTotal) { list, total ->
+        ReviewProgress(reviewed = reviewedInLibrary(list.orEmpty()), total = total)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, ReviewProgress(0, null))
+
+    val homeStats: StateFlow<HomeStats> = combine(
+        decisions,
+        progress,
+        spaceClearedBytes,
+        deletedCount,
+    ) { list, progress, space, deleted ->
+        val rows = list.orEmpty()
+        HomeStats(
+            spaceClearedBytes = space ?: 0L,
+            favorites = rows.count { it.decision == Decision.FAVORITE },
+            kept = rows.count { it.decision == Decision.KEEP },
+            deleted = (deleted ?: 0L).toInt(),
+            pendingDeletes = rows.count { it.decision == Decision.DELETE && it.appliedAt == null },
+            waitingRoom = rows.count { it.decision == Decision.WAITING_ROOM },
+            progress = progress,
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        HomeStats(0L, 0, 0, 0, 0, 0, ReviewProgress(0, null)),
+    )
+
+    /** Photos still in the library that have a decision (trashed ones have left the library). */
+    private fun reviewedInLibrary(rows: List<DecisionEntity>): Int =
+        rows.count { !(it.decision == Decision.DELETE && it.appliedAt != null) }
+
+    // ---- Review session and summary ----
+
+    /** Marks the start of a review session, unless one is already running (R3.13). */
+    fun ensureSessionStarted() {
+        viewModelScope.launch {
+            if (settingsDao.get(KEY_SESSION_STARTED_AT) == null) {
+                settingsDao.put(SettingEntity(KEY_SESSION_STARTED_AT, System.currentTimeMillis().toString()))
+            }
+        }
+    }
+
+    /**
+     * Ends the session (Done) and fixes the summary's time window. The summary stays live within
+     * that window, so it reflects undo-free later changes such as Apply delete.
+     */
+    fun finishSession() {
+        val now = System.currentTimeMillis()
+        savedStateHandle[KEY_SUMMARY_FROM] = sessionStartedAt.value ?: 0L
+        savedStateHandle[KEY_SUMMARY_TO] = now
+        viewModelScope.launch { settingsDao.remove(KEY_SESSION_STARTED_AT) }
+    }
+
+    val sessionSummary: StateFlow<SessionSummary?> = combine(
+        decisions,
+        savedStateHandle.getStateFlow<Long?>(KEY_SUMMARY_FROM, null),
+        savedStateHandle.getStateFlow<Long?>(KEY_SUMMARY_TO, null),
+    ) { list, from, to ->
+        if (from == null || to == null) return@combine null
+        val rows = list.orEmpty().filter { it.decidedAt in from..to }
+        SessionSummary(
+            reviewed = rows.size,
+            groups = listOf(Decision.KEEP, Decision.DELETE, Decision.FAVORITE, Decision.WAITING_ROOM).map { decision ->
+                val inGroup = rows.filter { it.decision == decision }
+                SummaryGroup(decision, inGroup.size, inGroup.sumOf { it.size })
+            },
+        )
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    // ---- Decisions ----
 
     fun onCommit(decision: Decision, mediaItem: MediaItem) {
         if (mediaItem.id in decidedIds.value) return
@@ -145,34 +288,57 @@ class ReviewViewModel(
         }
     }
 
-    /** Change a pending delete or a favorite to Keep (no MediaStore change). */
-    fun keepInstead(mediaId: Long) {
-        viewModelScope.launch { decisionDao.setDecision(listOf(mediaId), Decision.KEEP) }
+    /** Pending deletes back to unreviewed (R3.7 "Remove from queue"). */
+    fun removeFromDeleteQueue(mediaIds: List<Long>) {
+        if (mediaIds.isEmpty()) return
+        viewModelScope.launch { decisionDao.deleteAll(mediaIds) }
+    }
+
+    /** Waiting-room swipe mode: keep, delete (queued) or favorite (queued) a waiting-room photo (R4.7). */
+    fun decideInWaitingRoom(mediaId: Long, decision: Decision) {
+        viewModelScope.launch { decisionDao.setDecisionIfUnapplied(mediaId, decision) }
+    }
+
+    /** Undo in waiting-room swipe mode. Ignored if the decision was already carried out in MediaStore. */
+    fun returnToWaitingRoom(mediaId: Long) {
+        viewModelScope.launch { decisionDao.setDecisionIfUnapplied(mediaId, Decision.WAITING_ROOM) }
     }
 
     // ---- MediaStore requests. Each returns the system confirmation to launch, or null. ----
 
-    /** Moves up to [MAX_BATCH] pending deletes to the system trash. */
-    fun trashRequest(): IntentSender? =
-        mediaStoreRequest(pendingDeletes.value.take(MAX_BATCH).map { it.contentUri }) { uris ->
+    /** Moves pending deletes to the system trash: [mediaIds] if given, else all (up to [MAX_BATCH]). */
+    fun trashRequest(mediaIds: List<Long>? = null): IntentSender? {
+        val pending = pendingDeletes.value
+        val chosen = if (mediaIds == null) pending else pending.filter { it.id in mediaIds.toSet() }
+        return mediaStoreRequest(chosen.take(MAX_BATCH).map { it.contentUri }) { uris ->
             MediaStore.createTrashRequest(contentResolver, uris, true).intentSender
         }
+    }
+
+    /** Trash request for waiting-room photos (R4.5). Call [onWaitingRoomTrashed] once the user confirms. */
+    fun waitingRoomTrashRequest(mediaIds: List<Long>): IntentSender? =
+        mediaStoreRequest(urisFor(mediaIds.take(MAX_BATCH))) { uris ->
+            MediaStore.createTrashRequest(contentResolver, uris, true).intentSender
+        }
+
+    /** Records confirmed waiting-room deletes, then reads MediaStore back so they count as trashed. */
+    fun onWaitingRoomTrashed(mediaIds: List<Long>) {
+        viewModelScope.launch {
+            decisionDao.setDecision(mediaIds, Decision.DELETE)
+            reconcileNow()
+        }
+    }
 
     fun restoreRequest(mediaIds: List<Long>): IntentSender? =
         mediaStoreRequest(urisFor(mediaIds)) { uris ->
             MediaStore.createTrashRequest(contentResolver, uris, false).intentSender
         }
 
-    /** Sets Android's favorite flag on favorites that don't have it yet. */
+    /** Sets Android's favorite flag on queued favorites (applied at Done, R3.2). */
     fun favoriteFlagRequest(): IntentSender? =
         mediaStoreRequest(
             favorites.value.filterNot { it.flaggedInAndroid }.take(MAX_BATCH).map { it.mediaItem.contentUri },
         ) { uris -> MediaStore.createFavoriteRequest(contentResolver, uris, true).intentSender }
-
-    fun unfavoriteFlagRequest(mediaId: Long): IntentSender? =
-        mediaStoreRequest(urisFor(listOf(mediaId))) { uris ->
-            MediaStore.createFavoriteRequest(contentResolver, uris, false).intentSender
-        }
 
     private fun urisFor(mediaIds: List<Long>): List<Uri> =
         mediaIds.map { ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, it) }
@@ -189,6 +355,30 @@ class ReviewViewModel(
         }
     }
 
+    // ---- Library size ----
+
+    /** Counts non-trashed photos for the progress numbers. Run on resume. */
+    fun refreshLibraryCount() {
+        viewModelScope.launch {
+            libraryTotal.value = withContext(Dispatchers.IO) {
+                try {
+                    val queryArgs = Bundle().apply {
+                        putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "${MediaStore.Images.Media.IS_TRASHED} = 0")
+                    }
+                    contentResolver.query(
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        arrayOf(MediaStore.Images.Media._ID),
+                        queryArgs,
+                        null,
+                    )?.use { it.count }
+                } catch (e: Exception) {
+                    Log.w(TAG, "library count failed", e)
+                    null
+                }
+            } ?: libraryTotal.value
+        }
+    }
+
     // ---- Reconcile Room with MediaStore ----
 
     /**
@@ -197,49 +387,75 @@ class ReviewViewModel(
      * made in other apps (restore from a gallery's trash, photo deleted for good) are picked up.
      */
     fun reconcile() {
-        viewModelScope.launch {
-            reconcileMutex.withLock {
-                val rows = decisionDao.getByDecisions(listOf(Decision.DELETE, Decision.FAVORITE))
-                if (rows.isEmpty()) {
-                    trashExpiries.value = emptyMap()
-                    return@withLock
-                }
-                val states = withContext(Dispatchers.IO) { queryStates(rows.map { it.mediaId }) }
-                val now = System.currentTimeMillis()
+        viewModelScope.launch { reconcileNow() }
+    }
 
-                val gone = mutableListOf<Long>()
-                val nowApplied = mutableListOf<Long>()
-                val nowUnapplied = mutableListOf<Long>()
-                val restored = mutableListOf<Long>()
-                for (row in rows) {
-                    val state = states[row.mediaId]
-                    if (state == null) {
-                        gone += row.mediaId // deleted for good, here or in another app
-                        continue
-                    }
-                    val inMediaStore = if (row.decision == Decision.DELETE) state.isTrashed else state.isFavorite
-                    when {
-                        inMediaStore && row.appliedAt == null -> nowApplied += row.mediaId
-                        !inMediaStore && row.appliedAt != null ->
-                            if (row.decision == Decision.DELETE) restored += row.mediaId else nowUnapplied += row.mediaId
-                    }
-                }
-                if (gone.isNotEmpty()) decisionDao.deleteAll(gone)
-                if (nowApplied.isNotEmpty()) decisionDao.setApplied(nowApplied, now)
-                if (nowUnapplied.isNotEmpty()) decisionDao.setApplied(nowUnapplied, null)
-                // Out of the trash again (restored here or in a gallery app): treat as kept.
-                if (restored.isNotEmpty()) decisionDao.setDecision(restored, Decision.KEEP)
-
-                trashExpiries.value = states
-                    .filterValues { it.isTrashed && it.expiresAtMillis != null }
-                    .mapValues { it.value.expiresAtMillis!! }
-                Log.d(
-                    TAG,
-                    "reconcile rows=${rows.size} found=${states.size} gone=${gone.size} applied=${nowApplied.size} " +
-                        "unapplied=${nowUnapplied.size} restored=${restored.size}",
-                )
+    private suspend fun reconcileNow() {
+        reconcileMutex.withLock {
+            val rows = decisionDao.getByDecisions(listOf(Decision.DELETE, Decision.FAVORITE))
+            if (rows.isEmpty()) {
+                trashExpiries.value = emptyMap()
+                return@withLock
             }
+            val states = withContext(Dispatchers.IO) { queryStates(rows.map { it.mediaId }) }
+            val now = System.currentTimeMillis()
+
+            val gone = mutableListOf<Long>()
+            val nowApplied = mutableListOf<DecisionEntity>()
+            val nowUnapplied = mutableListOf<Long>()
+            val restored = mutableListOf<DecisionEntity>()
+            for (row in rows) {
+                val state = states[row.mediaId]
+                if (state == null) {
+                    gone += row.mediaId // deleted for good, here or in another app
+                    continue
+                }
+                val inMediaStore = if (row.decision == Decision.DELETE) state.isTrashed else state.isFavorite
+                when {
+                    inMediaStore && row.appliedAt == null -> nowApplied += row
+                    !inMediaStore && row.appliedAt != null ->
+                        if (row.decision == Decision.DELETE) restored += row else nowUnapplied += row.mediaId
+                }
+            }
+            if (gone.isNotEmpty()) decisionDao.deleteAll(gone)
+            if (nowApplied.isNotEmpty()) decisionDao.setApplied(nowApplied.map { it.mediaId }, now)
+            if (nowUnapplied.isNotEmpty()) decisionDao.setApplied(nowUnapplied, null)
+            // Out of the trash again (restored here or in a gallery app): treat as kept.
+            if (restored.isNotEmpty()) decisionDao.setDecision(restored.map { it.mediaId }, Decision.KEEP)
+
+            // Space cleared counts at the moment photos go to trash and is not reduced when they
+            // are later deleted for good (R6.1). A restore gives the space back, so it is subtracted.
+            val trashedNow = nowApplied.filter { it.decision == Decision.DELETE }
+            val bytesDelta = trashedNow.sumOf { it.size } - restored.sumOf { it.size }
+            val countDelta = trashedNow.size - restored.size
+            if (bytesDelta != 0L || countDelta != 0) addToCounters(bytesDelta, countDelta)
+
+            trashExpiries.value = states
+                .filterValues { it.isTrashed && it.expiresAtMillis != null }
+                .mapValues { it.value.expiresAtMillis!! }
+            Log.d(
+                TAG,
+                "reconcile rows=${rows.size} found=${states.size} gone=${gone.size} applied=${nowApplied.size} " +
+                    "unapplied=${nowUnapplied.size} restored=${restored.size}",
+            )
         }
+    }
+
+    /** First run on schema v3: start the counters from what is already in the trash. Call under the mutex. */
+    private suspend fun ensureCounters() {
+        if (settingsDao.get(KEY_SPACE_CLEARED_BYTES) != null) return
+        val trashed = decisionDao.getByDecisions(listOf(Decision.DELETE)).filter { it.appliedAt != null }
+        settingsDao.put(SettingEntity(KEY_SPACE_CLEARED_BYTES, trashed.sumOf { it.size }.toString()))
+        settingsDao.put(SettingEntity(KEY_DELETED_COUNT, trashed.size.toString()))
+    }
+
+    /** Call under the mutex. */
+    private suspend fun addToCounters(bytes: Long, count: Int) {
+        ensureCounters()
+        val currentBytes = settingsDao.get(KEY_SPACE_CLEARED_BYTES)?.toLongOrNull() ?: 0L
+        val currentCount = settingsDao.get(KEY_DELETED_COUNT)?.toLongOrNull() ?: 0L
+        settingsDao.put(SettingEntity(KEY_SPACE_CLEARED_BYTES, (currentBytes + bytes).coerceAtLeast(0L).toString()))
+        settingsDao.put(SettingEntity(KEY_DELETED_COUNT, (currentCount + count).coerceAtLeast(0L).toString()))
     }
 
     private fun queryStates(mediaIds: List<Long>): Map<Long, MediaStoreState> {
@@ -286,5 +502,12 @@ class ReviewViewModel(
 
         /** SQLite bound-argument limit is 999 on older versions. */
         private const val QUERY_CHUNK = 500
+
+        private const val KEY_THEME = "theme"
+        private const val KEY_SESSION_STARTED_AT = "session_started_at"
+        private const val KEY_SPACE_CLEARED_BYTES = "space_cleared_bytes"
+        private const val KEY_DELETED_COUNT = "deleted_count"
+        private const val KEY_SUMMARY_FROM = "summary_from"
+        private const val KEY_SUMMARY_TO = "summary_to"
     }
 }

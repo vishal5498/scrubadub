@@ -3,14 +3,18 @@ package com.example.scrubadub
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,31 +22,32 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Button
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
-import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.scrubadub.ui.MutedText
+import com.example.scrubadub.ui.RetroButton
+import com.example.scrubadub.ui.RetroTextButton
+import com.example.scrubadub.ui.retroFrame
+import com.example.scrubadub.ui.theme.RetroTheme
+import com.example.scrubadub.ui.theme.RetroType
 import com.example.scrubadub.ui.theme.ScrubadubTheme
+import com.example.scrubadub.ui.theme.ThemeChoice
 
 enum class PhotoPermissionState {
     GRANTED,
@@ -97,15 +102,39 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            ScrubadubTheme {
-                PhotoCleanerScreen(modifier = Modifier.fillMaxSize())
+            val viewModel: ReviewViewModel = viewModel()
+            // null until the saved theme is read from Room (a few ms); render nothing until then
+            // rather than flash the other theme.
+            val savedTheme by viewModel.themeChoice.collectAsState()
+            val themeChoice = savedTheme
+            if (themeChoice != null) ScrubadubApp(themeChoice, viewModel)
+        }
+    }
+
+    @Composable
+    private fun ScrubadubApp(themeChoice: ThemeChoice, viewModel: ReviewViewModel) {
+        // Status / navigation bar icons must contrast with the theme, not the system dark mode.
+        LaunchedEffect(themeChoice) {
+            val style = if (themeChoice.colors.isDark) {
+                SystemBarStyle.dark(Color.TRANSPARENT)
+            } else {
+                SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
             }
+            enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+        }
+
+        ScrubadubTheme(themeChoice = themeChoice) {
+            PhotoCleanerScreen(themeChoice = themeChoice, viewModel = viewModel, modifier = Modifier.fillMaxSize())
         }
     }
 }
 
 @Composable
-fun PhotoCleanerScreen(modifier: Modifier = Modifier) {
+fun PhotoCleanerScreen(
+    themeChoice: ThemeChoice,
+    viewModel: ReviewViewModel,
+    modifier: Modifier = Modifier,
+) {
     val context = LocalContext.current
     var permissionState by remember { mutableStateOf(resolvePhotoPermissionState(context)) }
 
@@ -127,36 +156,54 @@ fun PhotoCleanerScreen(modifier: Modifier = Modifier) {
         }
     }
 
-    when (permissionState) {
-        PhotoPermissionState.DENIED -> DeniedAccessScreen(
-            onOpenAppSettings = { openAppSettings(context) },
-            modifier = modifier,
-        )
-        PhotoPermissionState.PARTIALLY_GRANTED, PhotoPermissionState.GRANTED -> MainScaffold(
-            showPartialAccessBanner = permissionState == PhotoPermissionState.PARTIALLY_GRANTED,
-            onGrantMore = { permissionLauncher.launch(permissionsForCurrentVersion()) },
-            modifier = modifier,
-        )
+    // Theme background behind the system bars; content stays inside the safe area.
+    Box(modifier = modifier.background(RetroTheme.colors.background)) {
+        Column(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
+            when (permissionState) {
+                PhotoPermissionState.DENIED -> DeniedAccessScreen(
+                    onOpenAppSettings = { openAppSettings(context) },
+                    modifier = Modifier.weight(1f),
+                )
+                PhotoPermissionState.PARTIALLY_GRANTED, PhotoPermissionState.GRANTED -> {
+                    if (permissionState == PhotoPermissionState.PARTIALLY_GRANTED) {
+                        PartialAccessBanner(onGrantMore = { permissionLauncher.launch(permissionsForCurrentVersion()) })
+                    }
+                    AppNavigation(
+                        themeChoice = themeChoice,
+                        viewModel = viewModel,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
     }
 }
 
-private enum class AppTab(val label: String) {
-    REVIEW("Review"),
-    DELETE("Delete"),
-    FAVORITES("Favorites"),
+/** Screens of the app. Home is the root; everything else is opened from it (PRD 5.6). */
+private enum class Screen {
+    HOME,
+    REVIEW,
+    SUMMARY,
+    WAITING_ROOM,
+    DELETE,
+    FAVORITES,
 }
 
+/**
+ * A small back stack of [Screen]s, saved across rotation and process death. System back pops it;
+ * at Home, back leaves the app as usual.
+ */
 @Composable
-private fun MainScaffold(
-    showPartialAccessBanner: Boolean,
-    onGrantMore: () -> Unit,
+private fun AppNavigation(
+    themeChoice: ThemeChoice,
+    viewModel: ReviewViewModel,
     modifier: Modifier = Modifier,
-    viewModel: ReviewViewModel = viewModel(),
 ) {
-    var selectedTab by rememberSaveable { mutableStateOf(AppTab.REVIEW) }
-    val pendingDeletes by viewModel.pendingDeletes.collectAsState()
-    val trashedItems by viewModel.trashedItems.collectAsState()
-    val favorites by viewModel.favorites.collectAsState()
+    var backStack by rememberSaveable { mutableStateOf(listOf(Screen.HOME)) }
+    val push: (Screen) -> Unit = { backStack = backStack + it }
+    val pop: () -> Unit = { if (backStack.size > 1) backStack = backStack.dropLast(1) }
+    /** Home, then [screen]: the summary's exits replace the finished session. */
+    val fromHome: (Screen) -> Unit = { screen -> backStack = listOf(Screen.HOME, screen) }
 
     // Pick up trash / favorite changes made in other apps, and Android's 30-day trash expiry.
     LifecycleResumeEffect(viewModel) {
@@ -164,42 +211,34 @@ private fun MainScaffold(
         onPauseOrDispose { }
     }
 
-    Scaffold(
-        modifier = modifier.fillMaxSize(),
-        bottomBar = {
-            NavigationBar {
-                AppTab.entries.forEach { tab ->
-                    // No icon library in the project: the "icon" slot shows a count instead.
-                    val badge = when (tab) {
-                        AppTab.REVIEW -> "↔"
-                        AppTab.DELETE -> (pendingDeletes.size + trashedItems.size).toString()
-                        AppTab.FAVORITES -> favorites.size.toString()
-                    }
-                    NavigationBarItem(
-                        selected = selectedTab == tab,
-                        onClick = { selectedTab = tab },
-                        icon = { Text(text = badge, style = MaterialTheme.typography.titleMedium) },
-                        label = { Text(text = tab.label) },
-                    )
-                }
-            }
-        },
-    ) { innerPadding ->
-        // consumeWindowInsets stops the screens' own safeDrawingPadding from adding the insets again.
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .consumeWindowInsets(innerPadding),
-        ) {
-            if (showPartialAccessBanner) PartialAccessBanner(onGrantMore = onGrantMore)
-            val screenModifier = Modifier.weight(1f)
-            when (selectedTab) {
-                AppTab.REVIEW -> ReviewScreen(modifier = screenModifier, viewModel = viewModel)
-                AppTab.DELETE -> DeleteScreen(modifier = screenModifier, viewModel = viewModel)
-                AppTab.FAVORITES -> FavoritesScreen(modifier = screenModifier, viewModel = viewModel)
-            }
-        }
+    BackHandler(enabled = backStack.size > 1, onBack = pop)
+
+    when (backStack.last()) {
+        Screen.HOME -> HomeScreen(
+            themeChoice = themeChoice,
+            onStartCleaning = { push(Screen.REVIEW) },
+            onOpenFavorites = { push(Screen.FAVORITES) },
+            onOpenDelete = { push(Screen.DELETE) },
+            onOpenWaitingRoom = { push(Screen.WAITING_ROOM) },
+            modifier = modifier,
+            viewModel = viewModel,
+        )
+        // Done swaps the review for its summary, so back from the summary goes home.
+        Screen.REVIEW -> ReviewScreen(
+            onDone = { backStack = backStack.dropLast(1) + Screen.SUMMARY },
+            modifier = modifier,
+            viewModel = viewModel,
+        )
+        Screen.SUMMARY -> SummaryScreen(
+            onGoToWaitingRoom = { fromHome(Screen.WAITING_ROOM) },
+            onGoToDelete = { fromHome(Screen.DELETE) },
+            onGoToHome = { backStack = listOf(Screen.HOME) },
+            modifier = modifier,
+            viewModel = viewModel,
+        )
+        Screen.WAITING_ROOM -> WaitingRoomScreen(onBack = pop, modifier = modifier, viewModel = viewModel)
+        Screen.DELETE -> DeleteScreen(onBack = pop, modifier = modifier, viewModel = viewModel)
+        Screen.FAVORITES -> FavoritesScreen(onBack = pop, modifier = modifier, viewModel = viewModel)
     }
 }
 
@@ -208,24 +247,17 @@ private fun PartialAccessBanner(
     onGrantMore: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        modifier = modifier.fillMaxWidth(),
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 20.dp, top = 8.dp)
+            .retroFrame(shadow = null)
+            .padding(start = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = "Only selected photos are shown.",
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.weight(1f),
-            )
-            TextButton(onClick = onGrantMore) {
-                Text(text = "Allow more")
-            }
-        }
+        MutedText(text = "Only selected photos are shown.", modifier = Modifier.weight(1f))
+        RetroTextButton(text = "Allow more", onClick = onGrantMore)
     }
 }
 
@@ -234,28 +266,21 @@ private fun DeniedAccessScreen(
     onOpenAppSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Scaffold(modifier = modifier.fillMaxSize()) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-            contentAlignment = Alignment.Center,
+    Box(modifier = modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                Text(
-                    text = "Scrubadub needs access to your photos to clean them up.",
-                )
-                Text(
-                    text = "Allow access to your media so you can review and delete photos safely.",
-                )
-                Button(onClick = onOpenAppSettings) {
-                    Text(text = "Open app settings")
-                }
-            }
+            Text(text = "SCRUBADUB", style = RetroType.Heading)
+            MutedText(
+                text = "Scrubadub needs access to your photos to clean them up.",
+                textAlign = TextAlign.Center,
+            )
+            MutedText(
+                text = "Allow access to your media so you can review and delete photos safely.",
+                textAlign = TextAlign.Center,
+            )
+            RetroButton(text = "Open app settings", onClick = onOpenAppSettings, modifier = Modifier.fillMaxWidth())
         }
     }
 }

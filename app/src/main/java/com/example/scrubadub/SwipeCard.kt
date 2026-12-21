@@ -5,10 +5,17 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
+import androidx.compose.runtime.key
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -18,17 +25,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import com.example.scrubadub.ui.DecisionChip
+import com.example.scrubadub.ui.MutedText
+import com.example.scrubadub.ui.color
+import com.example.scrubadub.ui.label
+import com.example.scrubadub.ui.metadataLine
+import com.example.scrubadub.ui.retroFrame
+import com.example.scrubadub.ui.vertical
+import com.example.scrubadub.ui.theme.DecisionColors
+import com.example.scrubadub.ui.theme.RetroTheme
+import com.example.scrubadub.ui.theme.RetroType
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -37,25 +51,68 @@ private const val THRESHOLD_FRACTION = 0.30f
 private const val FLING_DURATION_MILLIS = 200
 private const val TILT_MAX_DEGREES = 15f
 
-private fun overlayColor(decision: Decision): Color = when (decision) {
-    Decision.KEEP -> Color(0xFF2ECC71)
-    Decision.DELETE -> Color(0xFFFF3B30)
-    Decision.FAVORITE -> Color(0xFFFFEB3B)
-    Decision.WAITING_ROOM -> Color(0xFF2196F3)
-}
-
-private fun overlayLabel(decision: Decision): String = when (decision) {
-    Decision.KEEP -> "KEEP"
-    Decision.DELETE -> "DELETE"
-    Decision.FAVORITE -> "FAVORITE"
-    Decision.WAITING_ROOM -> "WAITING ROOM"
-}
-
-/** Decision implied by a drag offset, or null when there is no dominant direction. */
-private fun decisionFor(offset: Offset): Decision? = when {
+/**
+ * Decision implied by a drag offset, or null when there is no dominant direction.
+ * With [allowWaitingRoom] false (waiting-room swipe mode, R4.7) a downward drag means nothing.
+ */
+private fun decisionFor(offset: Offset, allowWaitingRoom: Boolean): Decision? = when {
     abs(offset.x) > abs(offset.y) -> if (offset.x > 0f) Decision.KEEP else Decision.DELETE
-    abs(offset.y) > abs(offset.x) -> if (offset.y < 0f) Decision.FAVORITE else Decision.WAITING_ROOM
+    abs(offset.y) > abs(offset.x) -> when {
+        offset.y < 0f -> Decision.FAVORITE
+        allowWaitingRoom -> Decision.WAITING_ROOM
+        else -> null
+    }
     else -> null
+}
+
+/**
+ * The review layout from the design: direction chips around the photo card (↑ FAVORITE,
+ * DELETE on the left, KEEP on the right, ↓ WAITING ROOM) and the metadata line below.
+ * Shared by the review screen and the waiting room's swipe mode. When [mediaItem] is null,
+ * [placeholder] fills the card area (loading, all done, errors).
+ */
+@Composable
+fun SwipeStage(
+    mediaItem: MediaItem?,
+    onCommit: (Decision, MediaItem) -> Unit,
+    modifier: Modifier = Modifier,
+    allowWaitingRoom: Boolean = true,
+    placeholder: @Composable BoxScope.() -> Unit = {},
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        DecisionChip("↑ ${Decision.FAVORITE.label}", Decision.FAVORITE)
+        Row(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            DecisionChip(Decision.DELETE.label, Decision.DELETE, Modifier.vertical(clockwise = false))
+            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                if (mediaItem != null) {
+                    key(mediaItem.id) {
+                        SwipeCard(mediaItem = mediaItem, onCommit = onCommit, allowWaitingRoom = allowWaitingRoom)
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier.fillMaxSize().retroFrame(shadow = RetroTheme.colors.photoShadow),
+                        contentAlignment = Alignment.Center,
+                        content = placeholder,
+                    )
+                }
+            }
+            DecisionChip(Decision.KEEP.label, Decision.KEEP, Modifier.vertical(clockwise = true))
+        }
+        if (allowWaitingRoom) DecisionChip("↓ ${Decision.WAITING_ROOM.label}", Decision.WAITING_ROOM)
+        MutedText(
+            text = mediaItem?.let { metadataLine(it) } ?: " ",
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
 }
 
 @Composable
@@ -63,6 +120,7 @@ fun SwipeCard(
     mediaItem: MediaItem,
     onCommit: (Decision, MediaItem) -> Unit,
     modifier: Modifier = Modifier,
+    allowWaitingRoom: Boolean = true,
 ) {
     val scope = rememberCoroutineScope()
 
@@ -82,7 +140,7 @@ fun SwipeCard(
     val horizontalThresholdPx = screenWidthPx * THRESHOLD_FRACTION
     val verticalThresholdPx = screenHeightPx * THRESHOLD_FRACTION
 
-    val overlayDecision: Decision? = committedDecision ?: if (isDragging) decisionFor(dragOffset) else null
+    val overlayDecision: Decision? = committedDecision ?: if (isDragging) decisionFor(dragOffset, allowWaitingRoom) else null
 
     val overlayProgress: Float = when {
         committedDecision != null -> 1f
@@ -105,6 +163,7 @@ fun SwipeCard(
                 translationX = xOffset.value
                 translationY = yOffset.value
             }
+            .retroFrame(fill = RetroTheme.colors.photoBackdrop, shadow = RetroTheme.colors.photoShadow)
             .pointerInput(mediaItem.id) {
                 detectDragGestures(
                     onDragStart = { _ ->
@@ -125,7 +184,7 @@ fun SwipeCard(
                         if (committedDecision != null || !isDragging) return@detectDragGestures
                         isDragging = false
                         val horizontalDominant = abs(dragOffset.x) >= abs(dragOffset.y)
-                        val decision = decisionFor(dragOffset)
+                        val decision = decisionFor(dragOffset, allowWaitingRoom)
                         val distance = if (horizontalDominant) abs(dragOffset.x) else abs(dragOffset.y)
                         val threshold = if (horizontalDominant) horizontalThresholdPx else verticalThresholdPx
                         val committed = decision != null && distance >= threshold
@@ -180,7 +239,8 @@ fun SwipeCard(
             model = mediaItem.contentUri,
             contentDescription = mediaItem.displayName,
             contentScale = ContentScale.Fit,
-            modifier = Modifier.fillMaxSize(),
+            // Inset by the frame's 3dp outline so the photo sits inside it.
+            modifier = Modifier.fillMaxSize().padding(3.dp),
         )
         overlayDecision?.let { decision ->
             val progress = overlayProgress
@@ -188,15 +248,20 @@ fun SwipeCard(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(SolidColor(overlayColor(decision)), RoundedCornerShape(16.dp), alpha = progress * 0.35f),
+                        .padding(3.dp)
+                        .background(SolidColor(decision.color), alpha = progress * 0.35f),
                 )
+                // Same pixel chip style as the direction labels, scaled up.
                 Text(
-                    text = overlayLabel(decision),
-                    color = overlayColor(decision),
-                    fontSize = 48.sp,
-                    fontWeight = FontWeight.Bold,
+                    text = decision.label,
+                    style = RetroType.Heading,
+                    color = DecisionColors.OnDecision,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.align(Alignment.Center).graphicsLayer { alpha = progress },
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .graphicsLayer { alpha = progress }
+                        .retroFrame(fill = decision.color, shadow = null)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
                 )
             }
         }

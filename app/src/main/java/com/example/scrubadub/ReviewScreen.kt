@@ -1,49 +1,80 @@
 package com.example.scrubadub
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.paging.LoadState
 import androidx.paging.compose.LazyPagingItems
 import androidx.paging.compose.collectAsLazyPagingItems
+import com.example.scrubadub.ui.MutedText
+import com.example.scrubadub.ui.RetroButton
+import com.example.scrubadub.ui.RetroButtonStyle
+import com.example.scrubadub.ui.RetroProgressBar
+import com.example.scrubadub.ui.RetroScreen
+import com.example.scrubadub.ui.formatCount
+import com.example.scrubadub.ui.theme.RetroType
 
+/**
+ * The swipe review (PRD 5.2). Done applies queued favorites with one system confirmation and
+ * then opens the session summary (R3.2); it never applies deletes.
+ */
 @Composable
 fun ReviewScreen(
+    onDone: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: ReviewViewModel = viewModel(),
 ) {
     val decidedIds by viewModel.decidedIds.collectAsState()
     val undoStack by viewModel.undoStack.collectAsState()
-    val keptCount by viewModel.keptCount.collectAsState()
-    val pendingDeletes by viewModel.pendingDeletes.collectAsState()
-    val favorites by viewModel.favorites.collectAsState()
-    val waitingRoom by viewModel.waitingRoom.collectAsState()
+    val progress by viewModel.progress.collectAsState()
 
     val lazyPagingItems: LazyPagingItems<MediaItem> = viewModel.pagingFlow.collectAsLazyPagingItems()
+
+    LaunchedEffect(Unit) { viewModel.ensureSessionStarted() }
 
     // Reload the photo list whenever we come back to the app: picks up a wider permission grant
     // ("Allow more"), photos taken meanwhile, and photos removed in another app. Progress is kept
     // because it is tracked by media id, not by position.
     LifecycleResumeEffect(lazyPagingItems) {
         lazyPagingItems.refresh()
+        viewModel.refreshLibraryCount()
         onPauseOrDispose { }
+    }
+
+    // Done: favorites first (one confirmation), then the summary. If the user cancels the
+    // system dialog the favorites simply stay queued for the next Done (R3.12).
+    val favoriteLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult(),
+    ) { _ ->
+        viewModel.reconcile()
+        viewModel.finishSession()
+        onDone()
+    }
+    val done: () -> Unit = {
+        val request = viewModel.favoriteFlagRequest()
+        if (request != null) {
+            favoriteLauncher.launch(IntentSenderRequest.Builder(request).build())
+        } else {
+            viewModel.finishSession()
+            onDone()
+        }
     }
 
     val itemCount: Int = lazyPagingItems.itemCount
@@ -69,52 +100,57 @@ fun ReviewScreen(
         loadState.prepend.endOfPaginationReached &&
         loadState.append.endOfPaginationReached
 
-    Column(modifier = modifier.fillMaxSize().safeDrawingPadding()) {
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(16.dp),
+    RetroScreen(modifier = modifier, verticalSpacing = 10.dp) {
+        // Header: selection name and progress (R2.14). Album / month selection comes with the
+        // Start cleaning screen; until then the selection is the whole library.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(text = "ALL PHOTOS", style = RetroType.Heading)
+            progress.total?.let { total ->
+                MutedText("${formatCount(progress.reviewed)} / ${formatCount(total)} · ${progress.percent}%")
+            }
+        }
+        RetroProgressBar(fraction = progress.fraction)
+
+        SwipeStage(
+            mediaItem = mediaItem,
+            onCommit = { decision, item -> viewModel.onCommit(decision, item) },
+            modifier = Modifier.weight(1f).padding(top = 4.dp),
         ) {
             when {
-                mediaItem != null -> key(mediaItem.id) {
-                    SwipeCard(
-                        mediaItem = mediaItem,
-                        onCommit = { decision, item -> viewModel.onCommit(decision, item) },
-                    )
-                }
                 loadError != null -> Column(
-                    modifier = Modifier.align(Alignment.Center),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(16.dp),
                 ) {
-                    Text(text = "Couldn't load photos: ${loadError.message ?: "unknown error"}")
-                    Button(onClick = { lazyPagingItems.retry() }) {
-                        Text(text = "Retry")
-                    }
+                    MutedText(
+                        text = "Couldn't load photos: ${loadError.message ?: "unknown error"}",
+                        textAlign = TextAlign.Center,
+                    )
+                    RetroButton(text = "Retry", onClick = { lazyPagingItems.retry() }, compact = true)
                 }
                 allReviewed -> Text(
-                    text = if (itemCount == 0) "No photos found" else "All reviewed",
-                    modifier = Modifier.align(Alignment.Center),
+                    text = if (itemCount == 0) "NO PHOTOS\nFOUND" else "ALL\nREVIEWED",
+                    style = RetroType.Heading,
+                    textAlign = TextAlign.Center,
                 )
-                else -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                else -> CircularProgressIndicator()
             }
         }
 
-        Text(
-            text = "Kept $keptCount | Delete ${pendingDeletes.size} | Fav ${favorites.size} | Waiting ${waitingRoom.size}",
-            modifier = Modifier.padding(top = 8.dp, bottom = 8.dp),
-        )
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 8.dp),
-            horizontalArrangement = Arrangement.Center,
-        ) {
-            Button(onClick = { viewModel.undo() }, enabled = undoStack.isNotEmpty()) {
-                Text(text = "Undo")
-            }
+        // Done is primary and always enabled; Undo is secondary (R2.15).
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            RetroButton(
+                text = "Undo",
+                onClick = { viewModel.undo() },
+                enabled = undoStack.isNotEmpty(),
+                style = RetroButtonStyle.Secondary,
+                modifier = Modifier.weight(1f),
+            )
+            RetroButton(text = "Done", onClick = done, modifier = Modifier.weight(2f))
         }
     }
 }

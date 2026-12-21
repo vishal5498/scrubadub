@@ -85,6 +85,10 @@ interface DecisionDao {
     @Query("UPDATE decisions SET decision = :decision, appliedAt = NULL WHERE mediaId IN (:mediaIds)")
     suspend fun setDecision(mediaIds: List<Long>, decision: Decision)
 
+    /** Changes one decision only if it hasn't been carried out in MediaStore (waiting-room undo). */
+    @Query("UPDATE decisions SET decision = :decision WHERE mediaId = :mediaId AND appliedAt IS NULL")
+    suspend fun setDecisionIfUnapplied(mediaId: Long, decision: Decision)
+
     /**
      * Removes and returns the most recent decision that hasn't been carried out in MediaStore yet
      * (undo). Atomic, so rapid undo taps can't pop the same row twice.
@@ -97,16 +101,52 @@ interface DecisionDao {
     }
 }
 
+/**
+ * Small app settings as name/value pairs (theme, session start, Space cleared counters).
+ * Kept in Room per the project rules; values are strings, parsed by [ReviewViewModel].
+ */
+@Entity(tableName = "settings")
+data class SettingEntity(
+    @PrimaryKey val name: String,
+    val value: String,
+)
+
+@Dao
+interface SettingsDao {
+    @Query("SELECT value FROM settings WHERE name = :name")
+    fun observe(name: String): Flow<String?>
+
+    @Query("SELECT value FROM settings WHERE name = :name")
+    suspend fun get(name: String): String?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun put(setting: SettingEntity)
+
+    @Query("DELETE FROM settings WHERE name = :name")
+    suspend fun remove(name: String)
+}
+
 private val MIGRATION_1_2 = object : Migration(1, 2) {
     override fun migrate(connection: SQLiteConnection) {
         connection.execSQL("ALTER TABLE decisions ADD COLUMN appliedAt INTEGER")
     }
 }
 
-@Database(entities = [DecisionEntity::class], version = 2, exportSchema = false)
+private val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(connection: SQLiteConnection) {
+        // Must match the table Room generates for SettingEntity.
+        connection.execSQL(
+            "CREATE TABLE IF NOT EXISTS `settings` (`name` TEXT NOT NULL, `value` TEXT NOT NULL, PRIMARY KEY(`name`))",
+        )
+    }
+}
+
+@Database(entities = [DecisionEntity::class, SettingEntity::class], version = 3, exportSchema = false)
 abstract class ScrubadubDatabase : RoomDatabase() {
 
     abstract fun decisionDao(): DecisionDao
+
+    abstract fun settingsDao(): SettingsDao
 
     companion object {
         @Volatile
@@ -119,7 +159,7 @@ abstract class ScrubadubDatabase : RoomDatabase() {
                     ScrubadubDatabase::class.java,
                     "scrubadub.db",
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { instance = it }
             }
