@@ -36,8 +36,10 @@ sealed interface ReviewSelection {
 
     /** [startMillis] inclusive, [endMillis] exclusive, local time. */
     data class Month(val startMillis: Long, val endMillis: Long, override val label: String) : ReviewSelection {
+        // CAST: selection args bind as text, and an expression (unlike a column) has no numeric
+        // affinity, so without it SQLite compares number with text and nothing matches (seen on Samsung).
         override fun sqlSelection(): Pair<String, Array<String>> =
-            "${LibraryQuery.DATE_SQL} >= ? AND ${LibraryQuery.DATE_SQL} < ?" to
+            "${LibraryQuery.DATE_SQL} >= CAST(? AS INTEGER) AND ${LibraryQuery.DATE_SQL} < CAST(? AS INTEGER)" to
                 arrayOf(startMillis.toString(), endMillis.toString())
 
         override fun matches(item: LibraryItem) = item.dateMillis in startMillis until endMillis
