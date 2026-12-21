@@ -17,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -43,7 +44,8 @@ fun ReviewScreen(
 ) {
     val decidedIds by viewModel.decidedIds.collectAsState()
     val undoStack by viewModel.undoStack.collectAsState()
-    val progress by viewModel.progress.collectAsState()
+    val progress by viewModel.selectionProgress.collectAsState()
+    val selection by viewModel.reviewSelection.collectAsState()
 
     val lazyPagingItems: LazyPagingItems<MediaItem> = viewModel.pagingFlow.collectAsLazyPagingItems()
 
@@ -101,14 +103,19 @@ fun ReviewScreen(
         loadState.append.endOfPaginationReached
 
     RetroScreen(modifier = modifier, verticalSpacing = 10.dp) {
-        // Header: selection name and progress (R2.14). Album / month selection comes with the
-        // Start cleaning screen; until then the selection is the whole library.
+        // Header: the selected album or month and its progress (R2.14).
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(text = "ALL PHOTOS", style = RetroType.Heading)
+            Text(
+                text = (selection?.label ?: "All photos").uppercase(),
+                style = RetroType.Heading,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
             progress.total?.let { total ->
                 MutedText("${formatCount(progress.reviewed)} / ${formatCount(total)} · ${progress.percent}%")
             }

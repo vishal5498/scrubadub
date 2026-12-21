@@ -9,9 +9,86 @@ import androidx.paging.PagingState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** Pages through non-trashed images, newest first. Keys are page numbers (0, 1, 2, ...). */
+/**
+ * What the review screen covers (R6.9 to R6.12): one album or one month, newest first within it.
+ * A photo's month is from DATE_TAKEN, or DATE_ADDED when the photo has no date taken.
+ */
+sealed interface ReviewSelection {
+    /** Shown in the review header and the Start cleaning list. */
+    val label: String
+
+    /** MediaStore filter, combined with "not trashed" by [MediaPagingSource]. */
+    fun sqlSelection(): Pair<String, Array<String>>
+
+    /** Same rule as [sqlSelection], for photos already in memory. */
+    fun matches(item: LibraryItem): Boolean
+
+    /** Encoded for SavedStateHandle. */
+    fun encode(): ArrayList<String>
+
+    data class Album(val bucketId: String, override val label: String) : ReviewSelection {
+        override fun sqlSelection() = "${MediaStore.Images.Media.BUCKET_ID} = ?" to arrayOf(bucketId)
+
+        override fun matches(item: LibraryItem) = item.bucketId == bucketId
+
+        override fun encode() = arrayListOf(KIND_ALBUM, bucketId, "", label)
+    }
+
+    /** [startMillis] inclusive, [endMillis] exclusive, local time. */
+    data class Month(val startMillis: Long, val endMillis: Long, override val label: String) : ReviewSelection {
+        override fun sqlSelection(): Pair<String, Array<String>> {
+            val taken = MediaStore.Images.Media.DATE_TAKEN
+            val added = MediaStore.Images.Media.DATE_ADDED // seconds
+            return "(($taken >= ? AND $taken < ?) OR (($taken IS NULL OR $taken = 0) AND $added >= ? AND $added < ?))" to
+                arrayOf(
+                    startMillis.toString(),
+                    endMillis.toString(),
+                    (startMillis / 1000).toString(),
+                    (endMillis / 1000).toString(),
+                )
+        }
+
+        override fun matches(item: LibraryItem) = item.dateMillis in startMillis until endMillis
+
+        override fun encode() = arrayListOf(KIND_MONTH, startMillis.toString(), endMillis.toString(), label)
+    }
+
+    companion object {
+        private const val KIND_ALBUM = "album"
+        private const val KIND_MONTH = "month"
+
+        fun decode(encoded: List<String>?): ReviewSelection? {
+            if (encoded == null || encoded.size != 4) return null
+            val (kind, a, b, label) = encoded
+            return when (kind) {
+                KIND_ALBUM -> Album(a, label)
+                KIND_MONTH -> {
+                    val start = a.toLongOrNull() ?: return null
+                    val end = b.toLongOrNull() ?: return null
+                    Month(start, end, label)
+                }
+                else -> null
+            }
+        }
+    }
+}
+
+/** One photo in the library index used for the Start cleaning counts and progress. */
+data class LibraryItem(
+    val id: Long,
+    val bucketId: String?,
+    val bucketName: String?,
+    /** DATE_TAKEN, or DATE_ADDED when there is no date taken. Millis. */
+    val dateMillis: Long,
+)
+
+/**
+ * Pages through non-trashed images, newest first, limited to [selection] when given.
+ * Keys are page numbers (0, 1, 2, ...).
+ */
 class MediaPagingSource(
     private val contentResolver: ContentResolver,
+    private val selection: ReviewSelection? = null,
 ) : PagingSource<Long, MediaItem>() {
 
     override suspend fun load(params: LoadParams<Long>): LoadResult<Long, MediaItem> {
@@ -26,8 +103,14 @@ class MediaPagingSource(
             MediaStore.Images.Media.SIZE,
         )
 
+        val notTrashed = "${MediaStore.Images.Media.IS_TRASHED} = 0"
+        val (where, whereArgs) = selection?.sqlSelection()
+            ?.let { (sql, args) -> "$notTrashed AND ($sql)" to args }
+            ?: (notTrashed to emptyArray())
+
         val queryArgs = Bundle().apply {
-            putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "${MediaStore.Images.Media.IS_TRASHED} = 0")
+            putString(ContentResolver.QUERY_ARG_SQL_SELECTION, where)
+            if (whereArgs.isNotEmpty()) putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, whereArgs)
             putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, "${MediaStore.Images.Media.DATE_TAKEN} DESC")
             putInt(ContentResolver.QUERY_ARG_LIMIT, pageSize)
             putInt(ContentResolver.QUERY_ARG_OFFSET, offset.toInt())

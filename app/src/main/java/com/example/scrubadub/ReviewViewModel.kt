@@ -17,6 +17,7 @@ import androidx.paging.PagingData
 import androidx.paging.cachedIn
 import com.example.scrubadub.ui.theme.ThemeChoice
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -25,13 +26,20 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.YearMonth
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 data class UndoEntry(
     val mediaId: Long,
@@ -85,6 +93,19 @@ data class SessionSummary(
     val groups: List<SummaryGroup>,
 )
 
+/**
+ * One row of the Start cleaning list (R6.10, R6.11): an album or month, how many of its photos
+ * are left to review, and the newest photo as its thumbnail.
+ */
+data class SelectionGroup(
+    val selection: ReviewSelection,
+    val total: Int,
+    val left: Int,
+    val thumbnail: Uri?,
+) {
+    val done: Boolean get() = left == 0
+}
+
 /** What MediaStore currently says about one photo. */
 private data class MediaStoreState(
     val isTrashed: Boolean,
@@ -122,8 +143,8 @@ class ReviewViewModel(
     /** Trash expiry per media id, filled in by [reconcile]. */
     private val trashExpiries = MutableStateFlow<Map<Long, Long>>(emptyMap())
 
-    /** Non-trashed photos in the library; null until counted. */
-    private val libraryTotal = MutableStateFlow<Int?>(null)
+    /** Every non-trashed photo (id, album, date); null until first loaded. */
+    private val libraryIndex = MutableStateFlow<List<LibraryItem>?>(null)
 
     private val reconcileMutex = Mutex()
 
@@ -150,18 +171,37 @@ class ReviewViewModel(
     private val spaceClearedBytes: StateFlow<Long?> = longSetting(KEY_SPACE_CLEARED_BYTES)
     private val deletedCount: StateFlow<Long?> = longSetting(KEY_DELETED_COUNT)
 
+    // ---- Review selection (album or month) ----
+
+    /** The album or month being reviewed; null means the whole library. Survives process death. */
+    val reviewSelection: StateFlow<ReviewSelection?> = savedStateHandle
+        .getStateFlow<ArrayList<String>?>(KEY_SELECTION, null)
+        .map { ReviewSelection.decode(it) }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.Eagerly,
+            ReviewSelection.decode(savedStateHandle.get<ArrayList<String>>(KEY_SELECTION)),
+        )
+
+    fun setReviewSelection(selection: ReviewSelection) {
+        savedStateHandle[KEY_SELECTION] = selection.encode()
+    }
+
     // ---- Photo list ----
 
-    private val pager = Pager(
-        config = PagingConfig(pageSize = MediaPagingSource.PAGE_SIZE),
-        pagingSourceFactory = { MediaPagingSource(contentResolver = contentResolver) },
-    )
-
     // Hold back the photo list until saved decisions are loaded, so already-reviewed photos
-    // never flash up as the current card on startup.
+    // never flash up as the current card on startup. A new selection starts a new pager.
+    @OptIn(ExperimentalCoroutinesApi::class)
     val pagingFlow: Flow<PagingData<MediaItem>> = flow {
         decisions.filterNotNull().first()
-        emitAll(pager.flow)
+        emitAll(
+            reviewSelection.flatMapLatest { selection ->
+                Pager(
+                    config = PagingConfig(pageSize = MediaPagingSource.PAGE_SIZE),
+                    pagingSourceFactory = { MediaPagingSource(contentResolver, selection) },
+                ).flow
+            },
+        )
     }.cachedIn(viewModelScope)
 
     // ---- Queues derived from Room ----
@@ -203,9 +243,68 @@ class ReviewViewModel(
         list.filter { it.decision == Decision.WAITING_ROOM }.map { it.toMediaItem() }
     }
 
-    val progress: StateFlow<ReviewProgress> = combine(decisions, libraryTotal) { list, total ->
-        ReviewProgress(reviewed = reviewedInLibrary(list.orEmpty()), total = total)
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, ReviewProgress(0, null))
+    /** Whole library, for the home screen (R6.8). */
+    val progress: StateFlow<ReviewProgress> = combine(libraryIndex, decidedIds) { index, decided ->
+        progressOf(index, decided) { true }
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, ReviewProgress(0, null))
+
+    /** The current album or month, for the review header (R2.14). */
+    val selectionProgress: StateFlow<ReviewProgress> =
+        combine(libraryIndex, decidedIds, reviewSelection) { index, decided, selection ->
+            progressOf(index, decided) { selection?.matches(it) ?: true }
+        }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, ReviewProgress(0, null))
+
+    private inline fun progressOf(
+        index: List<LibraryItem>?,
+        decided: Set<Long>,
+        include: (LibraryItem) -> Boolean,
+    ): ReviewProgress {
+        if (index == null) return ReviewProgress(0, null)
+        var total = 0
+        var reviewed = 0
+        for (item in index) {
+            if (!include(item)) continue
+            total++
+            if (item.id in decided) reviewed++
+        }
+        return ReviewProgress(reviewed, total)
+    }
+
+    /** Start cleaning, Album view: most left first, fully reviewed dimmed at the bottom (R6.10). */
+    val albumGroups: StateFlow<List<SelectionGroup>?> = combine(libraryIndex, decidedIds) { index, decided ->
+        index ?: return@combine null
+        index.groupBy { it.bucketId.orEmpty() }
+            .map { (bucketId, items) ->
+                val name = items.firstNotNullOfOrNull { it.bucketName }?.takeIf { it.isNotBlank() } ?: "Unknown album"
+                group(ReviewSelection.Album(bucketId, name), items, decided)
+            }
+            .sortedWith(compareBy<SelectionGroup> { it.done }.thenByDescending { it.left }.thenBy { it.selection.label })
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /** Start cleaning, Month view: newest first, fully reviewed dimmed at the bottom (R6.11). */
+    val monthGroups: StateFlow<List<SelectionGroup>?> = combine(libraryIndex, decidedIds) { index, decided ->
+        index ?: return@combine null
+        val zone = ZoneId.systemDefault()
+        val labelFormat = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault())
+        index.groupBy { YearMonth.from(Instant.ofEpochMilli(it.dateMillis).atZone(zone)) }
+            .map { (month, items) ->
+                val start = month.atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
+                val end = month.plusMonths(1).atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
+                month to group(ReviewSelection.Month(start, end, month.format(labelFormat)), items, decided)
+            }
+            .sortedWith(compareBy<Pair<YearMonth, SelectionGroup>> { it.second.done }.thenByDescending { it.first })
+            .map { it.second }
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    private fun group(selection: ReviewSelection, items: List<LibraryItem>, decided: Set<Long>): SelectionGroup {
+        val newest = items.maxByOrNull { it.dateMillis }
+        return SelectionGroup(
+            selection = selection,
+            total = items.size,
+            left = items.count { it.id !in decided },
+            thumbnail = newest?.let { ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, it.id) },
+        )
+    }
 
     val homeStats: StateFlow<HomeStats> = combine(
         decisions,
@@ -228,10 +327,6 @@ class ReviewViewModel(
         SharingStarted.Eagerly,
         HomeStats(0L, 0, 0, 0, 0, 0, ReviewProgress(0, null)),
     )
-
-    /** Photos still in the library that have a decision (trashed ones have left the library). */
-    private fun reviewedInLibrary(rows: List<DecisionEntity>): Int =
-        rows.count { !(it.decision == Decision.DELETE && it.appliedAt != null) }
 
     // ---- Review session and summary ----
 
@@ -355,28 +450,59 @@ class ReviewViewModel(
         }
     }
 
-    // ---- Library size ----
+    // ---- Library index ----
 
-    /** Counts non-trashed photos for the progress numbers. Run on resume. */
+    /**
+     * Reads id, album and date of every non-trashed photo: the totals behind progress and the
+     * Start cleaning counts. Light columns only, so it stays quick on large libraries. Run on resume.
+     */
     fun refreshLibraryCount() {
         viewModelScope.launch {
-            libraryTotal.value = withContext(Dispatchers.IO) {
+            val index = withContext(Dispatchers.IO) {
                 try {
-                    val queryArgs = Bundle().apply {
-                        putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "${MediaStore.Images.Media.IS_TRASHED} = 0")
-                    }
-                    contentResolver.query(
-                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                        arrayOf(MediaStore.Images.Media._ID),
-                        queryArgs,
-                        null,
-                    )?.use { it.count }
+                    queryLibraryIndex()
                 } catch (e: Exception) {
-                    Log.w(TAG, "library count failed", e)
+                    Log.w(TAG, "library index failed", e)
                     null
                 }
-            } ?: libraryTotal.value
+            }
+            if (index != null) libraryIndex.value = index
         }
+    }
+
+    private fun queryLibraryIndex(): List<LibraryItem>? {
+        val projection = arrayOf(
+            MediaStore.Images.Media._ID,
+            MediaStore.Images.Media.BUCKET_ID,
+            MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
+            MediaStore.Images.Media.DATE_TAKEN,
+            MediaStore.Images.Media.DATE_ADDED,
+        )
+        val queryArgs = Bundle().apply {
+            putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "${MediaStore.Images.Media.IS_TRASHED} = 0")
+        }
+        return contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, projection, queryArgs, null)
+            ?.use { cursor ->
+                val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+                val bucketIdColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_ID)
+                val bucketNameColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+                val takenColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_TAKEN)
+                val addedColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
+                ArrayList<LibraryItem>(cursor.count).apply {
+                    while (cursor.moveToNext()) {
+                        val taken = if (cursor.isNull(takenColumn)) 0L else cursor.getLong(takenColumn)
+                        add(
+                            LibraryItem(
+                                id = cursor.getLong(idColumn),
+                                bucketId = cursor.getString(bucketIdColumn),
+                                bucketName = cursor.getString(bucketNameColumn),
+                                // Same fallback as ReviewSelection.Month's SQL: DATE_ADDED is in seconds.
+                                dateMillis = if (taken > 0) taken else cursor.getLong(addedColumn) * 1000,
+                            ),
+                        )
+                    }
+                }
+            }
     }
 
     // ---- Reconcile Room with MediaStore ----
@@ -509,5 +635,6 @@ class ReviewViewModel(
         private const val KEY_DELETED_COUNT = "deleted_count"
         private const val KEY_SUMMARY_FROM = "summary_from"
         private const val KEY_SUMMARY_TO = "summary_to"
+        private const val KEY_SELECTION = "review_selection"
     }
 }

@@ -24,4 +24,5 @@ Decisions persist in Room (ScrubadubDatabase v3: one row per swipe, undo = delet
 Navigation is a small back stack in MainActivity: Home -> Review -> Summary, Waiting room, Delete, Favorites.
 Done (commit 175c676): Home, Review in the design layout, Done applies queued favorites (createFavoriteRequest) then opens the session summary, waiting room (multi-select delete, swipe mode without swipe down), read-only Favorites, restyled Delete (Pending: Apply / Unqueue; Trash: Restore).
 Tested on the API 37 emulator only. Next: test on the Galaxy S25 (migrations 1->2 and 2->3 with existing rows, trash + restore, favorite flag at Done, waiting-room delete, how Samsung Gallery shows them).
-Not built yet: inspect mode (photo zoom, video), Start cleaning by album / month, permanent delete and empty trash, Kept grid.
+Start cleaning by album / month is in (Home -> Start cleaning -> Review limited to the selection; counts come from a MediaStore index in ReviewViewModel).
+Not built yet: inspect mode (photo zoom, video), permanent delete and empty trash, Kept grid.

@@ -182,6 +182,7 @@ fun PhotoCleanerScreen(
 /** Screens of the app. Home is the root; everything else is opened from it (PRD 5.6). */
 private enum class Screen {
     HOME,
+    START_CLEANING,
     REVIEW,
     SUMMARY,
     WAITING_ROOM,
@@ -216,16 +217,25 @@ private fun AppNavigation(
     when (backStack.last()) {
         Screen.HOME -> HomeScreen(
             themeChoice = themeChoice,
-            onStartCleaning = { push(Screen.REVIEW) },
+            onStartCleaning = { push(Screen.START_CLEANING) },
             onOpenFavorites = { push(Screen.FAVORITES) },
             onOpenDelete = { push(Screen.DELETE) },
             onOpenWaitingRoom = { push(Screen.WAITING_ROOM) },
             modifier = modifier,
             viewModel = viewModel,
         )
-        // Done swaps the review for its summary, so back from the summary goes home.
+        Screen.START_CLEANING -> StartCleaningScreen(
+            onBack = pop,
+            onPick = { selection ->
+                viewModel.setReviewSelection(selection)
+                push(Screen.REVIEW)
+            },
+            modifier = modifier,
+            viewModel = viewModel,
+        )
+        // Done replaces the review (and the picker) with its summary, so back from the summary goes home.
         Screen.REVIEW -> ReviewScreen(
-            onDone = { backStack = backStack.dropLast(1) + Screen.SUMMARY },
+            onDone = { backStack = listOf(Screen.HOME, Screen.SUMMARY) },
             modifier = modifier,
             viewModel = viewModel,
         )
