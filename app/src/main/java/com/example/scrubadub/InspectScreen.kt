@@ -52,6 +52,7 @@ import com.example.scrubadub.ui.formatCount
 import com.example.scrubadub.ui.formatDuration
 import com.example.scrubadub.ui.metadataLine
 import com.example.scrubadub.ui.retroFrame
+import com.example.scrubadub.ui.shareMedia
 import com.example.scrubadub.ui.theme.RetroTheme
 import com.example.scrubadub.ui.theme.RetroType
 import kotlinx.coroutines.Dispatchers
@@ -75,7 +76,8 @@ fun InspectScreen(
     BackHandler(onBack = onClose)
 
     // Pixel size and length from MediaStore: items rebuilt from saved decisions don't carry them.
-    val resolver = LocalContext.current.contentResolver
+    val context = LocalContext.current
+    val resolver = context.contentResolver
     val details by produceState(initialValue = mediaItem, mediaItem) {
         value = withContext(Dispatchers.IO) {
             runCatching {
@@ -123,6 +125,7 @@ fun InspectScreen(
                         }.joinToString(" · "),
                     )
                 }
+                RetroTextButton(text = "Share", onClick = { shareMedia(context, mediaItem) })
             }
 
             if (mediaItem.isVideo) {

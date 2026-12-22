@@ -1,7 +1,13 @@
 package com.example.scrubadub.ui
 
+import android.content.ClipData
+import android.content.ContentResolver
+import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.provider.MediaStore
+import android.util.Log
+import android.util.LruCache
 import android.util.Size
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -32,6 +38,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,9 +63,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.imageLoader
+import coil3.request.ImageRequest
+import coil3.size.Precision
+import coil3.size.Scale
 import com.example.scrubadub.Decision
 import com.example.scrubadub.MediaItem
 import com.example.scrubadub.ui.theme.DecisionColors
@@ -548,12 +560,12 @@ fun MediaThumbnail(
         return
     }
     val resolver = LocalContext.current.contentResolver
-    val frame by produceState<Bitmap?>(initialValue = null, mediaItem.contentUri, videoFrameSizePx) {
-        value = withContext(Dispatchers.IO) {
-            runCatching {
-                resolver.loadThumbnail(mediaItem.contentUri, Size(videoFrameSizePx, videoFrameSizePx), null)
-            }.getOrNull()
-        }
+    val frame by produceState<Bitmap?>(
+        initialValue = videoFrames.get(videoFrameKey(mediaItem, videoFrameSizePx)),
+        mediaItem.contentUri,
+        videoFrameSizePx,
+    ) {
+        value = loadVideoFrame(resolver, mediaItem, videoFrameSizePx)
     }
     val bitmap = frame
     if (bitmap != null) {
@@ -565,6 +577,64 @@ fun MediaThumbnail(
         )
     } else {
         Box(modifier)
+    }
+}
+
+/** Recently loaded video thumbnails, limited to 32 MB. */
+private val videoFrames = object : LruCache<String, Bitmap>(32 * 1024 * 1024) {
+    override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
+}
+
+private fun videoFrameKey(mediaItem: MediaItem, sizePx: Int) = "${mediaItem.contentUri}@$sizePx"
+
+private suspend fun loadVideoFrame(resolver: ContentResolver, mediaItem: MediaItem, sizePx: Int): Bitmap? {
+    val key = videoFrameKey(mediaItem, sizePx)
+    videoFrames.get(key)?.let { return it }
+    return withContext(Dispatchers.IO) {
+        runCatching { resolver.loadThumbnail(mediaItem.contentUri, Size(sizePx, sizePx), null) }
+            .getOrNull()
+            ?.also { videoFrames.put(key, it) }
+    }
+}
+
+/**
+ * Loads an upcoming card's image into memory so it shows at once when its turn comes (R2.8).
+ * Draws nothing. [size] is the area the card will fill, in pixels; [videoFrameSizePx] must match
+ * the size the card asks [MediaThumbnail] for.
+ */
+@Composable
+fun PreloadMedia(mediaItem: MediaItem, size: IntSize, videoFrameSizePx: Int) {
+    val context = LocalContext.current
+    LaunchedEffect(mediaItem.contentUri, size, videoFrameSizePx) {
+        if (size.width <= 0 || size.height <= 0) return@LaunchedEffect
+        if (mediaItem.isVideo) {
+            loadVideoFrame(context.contentResolver, mediaItem, videoFrameSizePx)
+        } else {
+            context.imageLoader.enqueue(
+                ImageRequest.Builder(context)
+                    .data(mediaItem.contentUri)
+                    .size(size.width, size.height)
+                    .scale(Scale.FIT)
+                    .precision(Precision.INEXACT)
+                    .build(),
+            )
+        }
+    }
+}
+
+/** Opens Android's share sheet for one photo or video. Nothing is decided by sharing. */
+fun shareMedia(context: Context, item: MediaItem) {
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = context.contentResolver.getType(item.contentUri) ?: if (item.isVideo) "video/*" else "image/*"
+        putExtra(Intent.EXTRA_STREAM, item.contentUri)
+        // The clip carries the read permission to the chosen app and gives the sheet its preview.
+        clipData = ClipData.newUri(context.contentResolver, item.displayName, item.contentUri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    try {
+        context.startActivity(Intent.createChooser(send, null))
+    } catch (e: Exception) {
+        Log.w("Share", "share failed mediaId=${item.id}", e)
     }
 }
 

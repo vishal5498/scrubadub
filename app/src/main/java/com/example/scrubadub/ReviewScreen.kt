@@ -14,10 +14,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -25,12 +32,20 @@ import androidx.paging.LoadState
 import androidx.paging.compose.LazyPagingItems
 import androidx.paging.compose.collectAsLazyPagingItems
 import com.example.scrubadub.ui.MutedText
+import com.example.scrubadub.ui.PreloadMedia
 import com.example.scrubadub.ui.RetroButton
 import com.example.scrubadub.ui.RetroButtonStyle
 import com.example.scrubadub.ui.RetroProgressBar
 import com.example.scrubadub.ui.RetroScreen
 import com.example.scrubadub.ui.formatCount
+import com.example.scrubadub.ui.shareMedia
 import com.example.scrubadub.ui.theme.RetroType
+
+/** How many upcoming cards to load ahead (R2.8). */
+private const val PRELOAD_COUNT = 3
+
+/** The video frame size SwipeCard asks for. */
+private const val CARD_VIDEO_FRAME_PX = 1080
 
 /**
  * The swipe review (PRD 5.2). Done applies queued favorites with one system confirmation and
@@ -92,6 +107,20 @@ fun ReviewScreen(
         lazyPagingItems[itemCount - 1]
     }
 
+    // The next cards in line, loaded into memory ahead of time.
+    val context = LocalContext.current
+    var stageSize by remember { mutableStateOf(IntSize.Zero) }
+    if (currentIndex != null) {
+        (currentIndex + 1 until itemCount).asSequence()
+            .mapNotNull { lazyPagingItems.peek(it) }
+            .filter { it.id !in decidedIds }
+            .take(PRELOAD_COUNT)
+            .toList()
+            .forEach { upcoming ->
+                key(upcoming.id) { PreloadMedia(upcoming, stageSize, CARD_VIDEO_FRAME_PX) }
+            }
+    }
+
     val loadState = lazyPagingItems.loadState
     val loadError: Throwable? = (loadState.refresh as? LoadState.Error)?.error
         ?: (loadState.prepend as? LoadState.Error)?.error
@@ -126,7 +155,7 @@ fun ReviewScreen(
             mediaItem = mediaItem,
             onCommit = { decision, item -> viewModel.onCommit(decision, item) },
             onInspect = viewModel::inspect,
-            modifier = Modifier.weight(1f).padding(top = 4.dp),
+            modifier = Modifier.weight(1f).padding(top = 4.dp).onSizeChanged { stageSize = it },
         ) {
             when {
                 loadError != null -> Column(
@@ -156,6 +185,15 @@ fun ReviewScreen(
                 onClick = { viewModel.undo() },
                 enabled = undoStack.isNotEmpty(),
                 style = RetroButtonStyle.Secondary,
+                smallText = true,
+                modifier = Modifier.weight(1f),
+            )
+            RetroButton(
+                text = "Share",
+                onClick = { mediaItem?.let { shareMedia(context, it) } },
+                enabled = mediaItem != null,
+                style = RetroButtonStyle.Secondary,
+                smallText = true,
                 modifier = Modifier.weight(1f),
             )
             RetroButton(text = "Done", onClick = done, modifier = Modifier.weight(2f))
