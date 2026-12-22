@@ -10,7 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * What the review screen covers (R6.9 to R6.12): one album or one month, newest first within it.
+ * What the review screen covers (R6.9 to R6.12): one album or one month, in a [SortOrder].
  * An item's date is [LibraryQuery.DATE_SQL]: date taken, else date modified.
  */
 sealed interface ReviewSelection {
@@ -67,6 +67,16 @@ sealed interface ReviewSelection {
     }
 }
 
+/** Review order by date within a selection (R6.13). */
+enum class SortOrder(val label: String, val sql: String) {
+    NEWEST_FIRST("Date: newest", "DESC"),
+    OLDEST_FIRST("Date: oldest", "ASC");
+
+    companion object {
+        fun fromName(name: String?): SortOrder = entries.firstOrNull { it.name == name } ?: NEWEST_FIRST
+    }
+}
+
 /** Photos and videos together: MediaStore's Files collection, filtered by media type. */
 object LibraryQuery {
     val COLLECTION: Uri = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
@@ -103,12 +113,14 @@ data class LibraryItem(
 )
 
 /**
- * Pages through non-trashed photos and videos together, newest first, limited to [selection] when given.
+ * Pages through non-trashed photos and videos together by date in [sortOrder], limited to
+ * [selection] when given.
  * Keys are page numbers (0, 1, 2, ...).
  */
 class MediaPagingSource(
     private val contentResolver: ContentResolver,
     private val selection: ReviewSelection? = null,
+    private val sortOrder: SortOrder = SortOrder.NEWEST_FIRST,
 ) : PagingSource<Long, MediaItem>() {
 
     override suspend fun load(params: LoadParams<Long>): LoadResult<Long, MediaItem> {
@@ -136,7 +148,10 @@ class MediaPagingSource(
         val queryArgs = Bundle().apply {
             putString(ContentResolver.QUERY_ARG_SQL_SELECTION, where)
             if (whereArgs.isNotEmpty()) putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, whereArgs)
-            putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, "${LibraryQuery.DATE_SQL} DESC, ${MediaStore.MediaColumns._ID} DESC")
+            putString(
+                ContentResolver.QUERY_ARG_SQL_SORT_ORDER,
+                "${LibraryQuery.DATE_SQL} ${sortOrder.sql}, ${MediaStore.MediaColumns._ID} ${sortOrder.sql}",
+            )
             putInt(ContentResolver.QUERY_ARG_LIMIT, pageSize)
             putInt(ContentResolver.QUERY_ARG_OFFSET, offset.toInt())
         }
@@ -177,7 +192,7 @@ class MediaPagingSource(
 
             LoadResult.Page(
                 data = items,
-                // prevKey lets a refresh that starts mid-list load the newer pages back in.
+                // prevKey lets a refresh that starts mid-list load the earlier pages back in.
                 prevKey = if (pageNumber > 0) pageNumber - 1 else null,
                 nextKey = if (items.size < pageSize) null else pageNumber + 1,
             )

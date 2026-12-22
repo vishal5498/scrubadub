@@ -3,12 +3,17 @@ package com.example.scrubadub
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -33,12 +38,14 @@ import androidx.paging.compose.LazyPagingItems
 import androidx.paging.compose.collectAsLazyPagingItems
 import com.example.scrubadub.ui.MutedText
 import com.example.scrubadub.ui.PreloadMedia
+import com.example.scrubadub.ui.RetroBorder
 import com.example.scrubadub.ui.RetroButton
 import com.example.scrubadub.ui.RetroButtonStyle
 import com.example.scrubadub.ui.RetroProgressBar
 import com.example.scrubadub.ui.RetroScreen
 import com.example.scrubadub.ui.formatCount
 import com.example.scrubadub.ui.shareMedia
+import com.example.scrubadub.ui.theme.RetroTheme
 import com.example.scrubadub.ui.theme.RetroType
 
 /** How many upcoming cards to load ahead (R2.8). */
@@ -61,6 +68,7 @@ fun ReviewScreen(
     val undoStack by viewModel.undoStack.collectAsState()
     val progress by viewModel.selectionProgress.collectAsState()
     val selection by viewModel.reviewSelection.collectAsState()
+    val sortOrder by viewModel.sortOrder.collectAsState()
 
     val lazyPagingItems: LazyPagingItems<MediaItem> = viewModel.pagingFlow.collectAsLazyPagingItems()
 
@@ -132,7 +140,7 @@ fun ReviewScreen(
         loadState.append.endOfPaginationReached
 
     RetroScreen(modifier = modifier, verticalSpacing = 10.dp) {
-        // Header: the selected album or month and its progress (R2.14).
+        // Header: the selected album or month, and its sort menu (R6.13).
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -145,11 +153,19 @@ fun ReviewScreen(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            SortMenu(current = sortOrder, onSelect = viewModel::setSortOrder)
+        }
+        // Progress for this selection (R2.14).
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            RetroProgressBar(fraction = progress.fraction, modifier = Modifier.weight(1f))
             progress.total?.let { total ->
                 MutedText("${formatCount(progress.reviewed)} / ${formatCount(total)} · ${progress.percent}%")
             }
         }
-        RetroProgressBar(fraction = progress.fraction)
 
         SwipeStage(
             mediaItem = mediaItem,
@@ -197,6 +213,39 @@ fun ReviewScreen(
                 modifier = Modifier.weight(1f),
             )
             RetroButton(text = "Done", onClick = done, modifier = Modifier.weight(2f))
+        }
+    }
+}
+
+/** "Sort" button that opens a menu of the available orders, with the current one ticked. */
+@Composable
+private fun SortMenu(current: SortOrder, onSelect: (SortOrder) -> Unit) {
+    val colors = RetroTheme.colors
+    var open by remember { mutableStateOf(false) }
+    Box {
+        RetroButton(
+            text = "Sort",
+            onClick = { open = true },
+            style = RetroButtonStyle.Secondary,
+            compact = true,
+        )
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            shape = RoundedCornerShape(0.dp),
+            containerColor = colors.surface,
+            border = BorderStroke(RetroBorder, colors.outline),
+        ) {
+            SortOrder.entries.forEach { order ->
+                DropdownMenuItem(
+                    text = { Text(text = order.label.uppercase(), style = RetroType.Small, color = colors.ink) },
+                    trailingIcon = { if (order == current) Text(text = "✓", color = colors.ink) },
+                    onClick = {
+                        open = false
+                        onSelect(order)
+                    },
+                )
+            }
         }
     }
 }

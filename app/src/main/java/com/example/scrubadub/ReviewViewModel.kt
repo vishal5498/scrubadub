@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -205,19 +206,45 @@ class ReviewViewModel(
         savedStateHandle[KEY_SELECTION] = selection.encode()
     }
 
+    /**
+     * The review order of the current album or month (R6.13). Each one remembers its own, in
+     * Room; newest first until changed.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val sortOrder: StateFlow<SortOrder> = reviewSelection
+        .flatMapLatest { observeSortOrder(it) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, SortOrder.NEWEST_FIRST)
+
+    fun setSortOrder(order: SortOrder) {
+        val key = sortKey(reviewSelection.value)
+        viewModelScope.launch { settingsDao.put(SettingEntity(key, order.name)) }
+    }
+
+    // Room re-reads this on every settings write, so only pass on real changes.
+    private fun observeSortOrder(selection: ReviewSelection?): Flow<SortOrder> =
+        settingsDao.observe(sortKey(selection)).map { SortOrder.fromName(it) }.distinctUntilChanged()
+
+    private fun sortKey(selection: ReviewSelection?): String = KEY_SORT_PREFIX + when (selection) {
+        is ReviewSelection.Album -> "album:${selection.bucketId}"
+        is ReviewSelection.Month -> "month:${selection.startMillis}"
+        null -> "all"
+    }
+
     // ---- Photo list ----
 
     // Hold back the photo list until saved decisions are loaded, so already-reviewed photos
-    // never flash up as the current card on startup. A new selection starts a new pager.
+    // never flash up as the current card on startup. A new selection or order starts a new pager.
     @OptIn(ExperimentalCoroutinesApi::class)
     val pagingFlow: Flow<PagingData<MediaItem>> = flow {
         decisions.filterNotNull().first()
         emitAll(
             reviewSelection.flatMapLatest { selection ->
-                Pager(
-                    config = PagingConfig(pageSize = MediaPagingSource.PAGE_SIZE),
-                    pagingSourceFactory = { MediaPagingSource(contentResolver, selection) },
-                ).flow
+                observeSortOrder(selection).flatMapLatest { sortOrder ->
+                    Pager(
+                        config = PagingConfig(pageSize = MediaPagingSource.PAGE_SIZE),
+                        pagingSourceFactory = { MediaPagingSource(contentResolver, selection, sortOrder) },
+                    ).flow
+                }
             },
         )
     }.cachedIn(viewModelScope)
@@ -673,6 +700,7 @@ class ReviewViewModel(
         private const val KEY_DELETED_COUNT = "deleted_count"
         private const val KEY_SUMMARY_FROM = "summary_from"
         private const val KEY_SUMMARY_TO = "summary_to"
+        private const val KEY_SORT_PREFIX = "sort:"
         private const val KEY_SELECTION = "review_selection"
     }
 }
