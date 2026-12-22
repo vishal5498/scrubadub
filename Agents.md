@@ -16,7 +16,7 @@ Telephoto, Media3 ExoPlayer. Versions live in gradle/libs.versions.toml.
 - Give complete files, not fragments.
 
 ## Design
-Requirements: "Photo Cleaner (Android): Product Requirements Document" (Claude doc). Screens: "Scrubadub: app screens" design (Game Boy Color and Arcade Night themes).
+Requirement: "Photo Cleaner (Android): Product Requirements Document" (Claude doc). Screens: "Scrubadub: app screens" design (Game Boy Color and Arcade Night themes).
 Both themes ship and are switchable (Home header); palettes in ui/theme, shared retro components in ui/RetroComponents.kt, font res/font/press_start_2p.ttf. Build new screens from those, never hard-coded colors.
 
 ## Current goal
