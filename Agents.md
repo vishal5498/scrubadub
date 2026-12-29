@@ -20,7 +20,7 @@ Requirement: "Photo Cleaner (Android): Product Requirements Document" (Claude do
 Both themes ship and are switchable (Home header); palettes in ui/theme, shared retro components in ui/RetroComponents.kt, font res/font/press_start_2p.ttf. Build new screens from those, never hard-coded colors.
 
 ## Current goal
-Decisions persist in Room (ScrubadubDatabase v4: one row per swipe, isVideo marks videos (their MediaStore URIs differ), undo = delete newest row; appliedAt marks rows applied to MediaStore, which can no longer be undone; settings table holds theme, session start, Space cleared / deleted counters).
+Decisions persist in Room (Scrubadub Database v4: one row per swipe, isVideo marks videos (their MediaStore URIs differ), undo = delete newest row; appliedAt marks rows applied to MediaStore, which can no longer be undone; settings table holds theme, session start, Space cleared / deleted counters).
 Navigation is a small back stack in MainActivity: Home -> Start cleaning -> Review -> Summary, Waiting room, Delete, Favorites, Kept (read-only grid).
 Done (commit 175c676): Home, Review in the design layout, Done applies queued favorites (createFavoriteRequest) then opens the session summary, waiting room (multi-select delete, swipe mode without swipe down), read-only Favorites, restyled Delete (Pending: Apply / Unqueue; Trash: Restore).
 Tested on the Galaxy S25 over USB (2026-12-21): Room 1->4 upgrade with existing rows, Start cleaning, inspect (12 MP zoom is sharp, video playback), trash + restore, favorite at Done, waiting-room multi-delete, Kept grid. Item dates use DATE_TAKEN, else DATE_MODIFIED (WhatsApp strips date taken). Test new features on the emulator first, then the S25.
