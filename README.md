@@ -43,7 +43,7 @@ Applied deletes go to the Android bin, not straight to permanent deletion. You c
 
 ## Install on your phone
 
-You need an Android phone running Android 11 or later. Scrubadub isn't on the Play Store, so you install it from a file:
+You need an Android phone running Android 13 or later. Scrubadub isn't on the Play Store, so you install it from a file:
 
 1. On your phone, open the [latest release](https://github.com/vishal5498/scrubadub/releases/latest) and download the `.apk` file under **Assets**.
 2. Open the downloaded file from your browser's downloads or the Files app.
@@ -67,7 +67,7 @@ You need an Android phone running Android 11 or later. Scrubadub isn't on the Pl
 
 ## Build from source
 
-You need Android Studio with the Android 37 SDK, and a device or emulator running Android 11 (API 30) or later.
+You need Android Studio with the Android 37 SDK, and a device or emulator running Android 13 (API 33) or later.
 
 1. Clone the repository and open it in Android Studio.
 2. Let Gradle sync, then run the `app` configuration.
