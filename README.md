@@ -41,6 +41,22 @@ Applied deletes go to the Android bin, not straight to permanent deletion. You c
 | :---: | :---: |
 | <img src="docs/screenshots/waiting-room.png" width="240" alt="Grid of photos in the waiting room"> | <img src="docs/screenshots/delete.png" width="240" alt="Photos queued for deletion, with an Apply delete button"> |
 
+## Install on your phone
+
+You need an Android phone running Android 11 or later. Scrubadub isn't on the Play Store, so you install it from a file:
+
+1. On your phone, open the [latest release](https://github.com/vishal5498/scrubadub/releases/latest) and download the `.apk` file under **Assets**.
+2. Open the downloaded file from your browser's downloads or the Files app.
+3. If Android says it can't install unknown apps from this source, tap **Settings**, turn on **Allow from this source**, and go back.
+4. Tap **Install**. If Play Protect shows a warning because it doesn't recognize the app, open the details to find the option to install anyway.
+5. Open Scrubadub and allow access to your photos and videos.
+
+**On a Samsung phone:** if the install is blocked, turn off **Settings → Security and privacy → Auto Blocker**, install the app, then turn it back on.
+
+**To update:** download the newer `.apk` and install it over the old one. Your progress is kept.
+
+**First time using it?** Tap **Start cleaning**, pick an album or month, and start swiping. Deletes only happen when you tap **Apply**, and they go to the bin first, so you can restore them.
+
 ## Built with
 
 - Kotlin and Jetpack Compose
@@ -49,7 +65,7 @@ Applied deletes go to the Android bin, not straight to permanent deletion. You c
 - Paging 3 and Coil 3 for loading photos
 - Telephoto for zoom, Media3 ExoPlayer for video
 
-## Build and run
+## Build from source
 
 You need Android Studio with the Android 37 SDK, and a device or emulator running Android 11 (API 30) or later.
 
@@ -63,12 +79,6 @@ Or from the command line, with a device connected:
 ```
 
 The app asks for access to your photos and videos on first launch. If you allow only selected photos, it works with just those.
-
-## Not built yet
-
-- Permanent delete and emptying the bin from the app
-- Changing a decision from the Kept grid
-- Tap buttons as an alternative to swiping
 
 ## Credits
 
